@@ -44,7 +44,12 @@
       document.body.appendChild(cloudSdk);
       var appScript = document.createElement('script');
       appScript.src = 'app.js';
-      document.body.appendChild(appScript);
+      function startApp() { document.body.appendChild(appScript); }
+      var petScript = document.createElement('script');
+      petScript.src = 'pet.js';
+      petScript.onload = startApp;
+      petScript.onerror = startApp;
+      document.body.appendChild(petScript);
     }
   </script>
 </body>
