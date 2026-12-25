@@ -39,6 +39,15 @@
     { label: '很甜', face: '<path d="M12 23c3 4 9 4 12 0M14 20h.1M22 20h.1"/>' }
   ];
 
+  function moodFaceSvg(level, size) {
+    var m = MOODS[level];
+    if (!m) return '';
+    var s = size || 32;
+    return '<span class="mood-face"><svg width="' + s + '" height="' + s +
+      '" viewBox="0 0 36 36" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">' +
+      m.face + '</svg></span>';
+  }
+
   function esc(value) {
     return String(value == null ? '' : value)
       .replace(/&/g, '&amp;')
@@ -118,12 +127,33 @@
         }
       ],
       mood: 2,
+      todayStatus: freshTodayStatus(2),
       calmDraft: '',
       lastAnalysis: null,
       remindCursor: 0,
       inviteCode: '',
       lastSyncAt: ''
     };
+  }
+
+  function freshTodayStatus(mine) {
+    return {
+      date: inputDate(new Date()),
+      mine: mine,
+      partner: null,
+      mineAt: Date.now(),
+      partnerAt: 0
+    };
+  }
+
+  function currentToday() {
+    var today = inputDate(new Date());
+    if (!state.todayStatus || typeof state.todayStatus !== 'object' || state.todayStatus.date !== today) {
+      state.todayStatus = freshTodayStatus(state.mood);
+      saveState();
+    }
+    state.todayStatus.mine = state.mood;
+    return state.todayStatus;
   }
 
   function loadState() {
@@ -134,6 +164,9 @@
       if (!parsed || !Array.isArray(parsed.memories) || !parsed.profile) return defaultState();
       parsed.version = 2;
       parsed.mood = typeof parsed.mood === 'number' ? parsed.mood : 2;
+      parsed.todayStatus = (parsed.todayStatus && typeof parsed.todayStatus === 'object')
+        ? parsed.todayStatus
+        : freshTodayStatus(parsed.mood);
       parsed.calmDraft = typeof parsed.calmDraft === 'string' ? parsed.calmDraft : '';
       parsed.lastAnalysis = null;
       parsed.remindCursor = parsed.remindCursor || 0;
@@ -166,6 +199,7 @@
         profile: state.profile,
         memories: state.memories,
         mood: state.mood,
+        todayStatus: state.todayStatus,
         calmDraft: state.calmDraft,
         remindCursor: state.remindCursor,
         inviteCode: state.inviteCode,
@@ -248,6 +282,40 @@
       '<div class="tab-pill">' + navButtons(false) + '</div>';
   }
 
+  /* ---------- 渲染：今天双方状态 ---------- */
+  function renderTodayPair() {
+    var today = currentToday();
+    var p = state.profile;
+    var partnerMood = (typeof today.partner === 'number' && MOODS[today.partner]) ? today.partner : null;
+    var mineLabel = MOODS[state.mood] ? MOODS[state.mood].label : '还好';
+    var partnerNote = partnerMood !== null
+      ? (today.partnerAt ? '来自 ' + esc(formatDate(new Date(today.partnerAt))) + ' 的共享包' : '已同步')
+      : '';
+
+    return '<div class="card today-pair-card">' +
+      '<div class="row-between" style="margin-bottom:12px"><div class="rel-name">今天的状态 · 双方可见</div>' +
+      '<span class="tag-pill">' + esc(String(today.date).slice(5)) + '</span></div>' +
+      '<div class="today-pair">' +
+      '<div class="pair-side">' +
+      '<div class="pair-who">我 · ' + esc(p.name || '我') + '</div>' +
+      moodFaceSvg(state.mood, 28) +
+      '<div class="pair-mood">' + esc(mineLabel) + '</div>' +
+      '<div class="hint">本机已更新</div>' +
+      '</div>' +
+      '<div class="pair-side is-partner">' +
+      '<div class="pair-who">' + esc(p.partnerName || '对方') + '</div>' +
+      (partnerMood !== null
+        ? moodFaceSvg(partnerMood, 28) +
+          '<div class="pair-mood">' + esc(MOODS[partnerMood].label) + '</div>' +
+          '<div class="hint">' + partnerNote + '</div>'
+        : '<div class="pair-wait">还没收到对方今天的状态<br>导入对方的共享包后即可看到</div>') +
+      '</div>' +
+      '</div>' +
+      '<div class="pair-note"><span class="hint">通过共享包互相同步（非实时），不会覆盖各自的心情</span>' +
+      '<button type="button" class="btn btn-secondary btn-sm" data-action="pack-copy">发状态给对方</button></div>' +
+      '</div>';
+  }
+
   /* ---------- 渲染：今天 ---------- */
   function renderToday() {
     var p = state.profile;
@@ -275,10 +343,12 @@
       MOODS.map(function (m, i) {
         return '<button type="button" class="mood-item' + (state.mood === i ? ' active' : '') + '" ' +
           'data-action="mood" data-level="' + i + '" aria-pressed="' + (state.mood === i) + '">' +
-          '<span class="mood-face"><svg width="32" height="32" viewBox="0 0 36 36" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">' + m.face + '</svg></span>' +
+          moodFaceSvg(i, 32) +
           '<span>' + m.label + '</span></button>';
       }).join('') +
-      '</div><div class="hint">记录只保存在你自己的浏览器里</div></div>' +
+      '</div><div class="hint">选好后发给对方，对方导入共享包就能看到你今天的状态</div></div>' +
+
+      renderTodayPair() +
 
       '<button type="button" class="btn btn-primary" data-action="go-calm">' + ICONS.drop + '有点上头，先冷静一下</button>';
 
@@ -404,15 +474,15 @@
       (state.profile.paired || state.profile.bound
         ? '<button type="button" class="menu-item danger" data-action="bind-unbind"><span>取消绑定</span><span class="chevron">' + ICONS.chevron + '</span></button>'
         : '') +
-      '<button type="button" class="menu-item" data-action="pack-copy"><span>复制共享包内容（粘贴发给对方）</span><span class="chevron">' + ICONS.chevron + '</span></button>' +
-      '<button type="button" class="menu-item" data-action="pack-paste"><span>粘贴对方的共享包内容（合并回忆）</span><span class="chevron">' + ICONS.chevron + '</span></button>' +
+      '<button type="button" class="menu-item" data-action="pack-copy"><span>复制共享包内容（含今天的状态）</span><span class="chevron">' + ICONS.chevron + '</span></button>' +
+      '<button type="button" class="menu-item" data-action="pack-paste"><span>粘贴对方的共享包内容（同步状态与回忆）</span><span class="chevron">' + ICONS.chevron + '</span></button>' +
       '<button type="button" class="menu-item" data-action="data-export"><span>导出共享备份包（下载 JSON 文件）</span><span class="chevron">' + ICONS.download + '</span></button>' +
       '<button type="button" class="menu-item" data-action="sync-import"><span>导入对方的共享包文件</span><span class="chevron">' + ICONS.chevron + '</span></button>' +
       '<button type="button" class="menu-item" data-action="data-clear"><span>清空所有回忆</span><span class="chevron">' + ICONS.chevron + '</span></button>' +
       '<button type="button" class="menu-item danger" data-action="data-reset"><span>恢复演示数据</span><span class="chevron">' + ICONS.chevron + '</span></button>' +
       '</div><input id="syncImportInput" type="file" accept=".json,.txt,application/json,text/plain" hidden />' +
       '<div class="card card-flat stack"><div class="rel-name">怎么发给对方？</div>' +
-      '<div class="sub-text">方式一（推荐，不用找文件）：点「复制共享包内容」，把整段文字粘贴到微信发给对方；对方点「粘贴对方的共享包内容」即可合并，不会覆盖本地回忆。</div>' +
+      '<div class="sub-text">方式一（推荐，不用找文件）：点「复制共享包内容」，把整段文字粘贴到微信发给对方；对方点「粘贴对方的共享包内容」即可合并回忆，并在「今天」页看到双方的心情状态，不会覆盖各自的心情。</div>' +
       '<div class="sub-text">方式二（文件）：点「导出共享备份包」，文件会下载到浏览器「下载」文件夹（如 拾光-共享包-XXXXXX-20261225.json），把文件发给对方，对方点「导入对方的共享包文件」选择它合并；若微信拦截 .json，可改名为 .txt 再发。</div>' +
       '<div class="sub-text">如果在内置预览或手机浏览器里找不到下载文件，请直接用方式一。</div></div>' +
       '<div class="card card-flat stack"><div class="rel-name">我们的原则</div>' +
@@ -650,7 +720,12 @@
         partnerName: state.profile.partnerName,
         anniversary: state.profile.anniversary
       },
-      memories: state.memories
+      memories: state.memories,
+      today: {
+        date: currentToday().date,
+        mood: state.mood,
+        updatedAt: currentToday().mineAt
+      }
     };
   }
 
@@ -717,6 +792,16 @@
         }
       });
 
+      var moodSynced = false;
+      var today = data.today;
+      if (today && today.date === inputDate(new Date()) &&
+          typeof today.mood === 'number' && today.mood >= 0 && today.mood < MOODS.length) {
+        var current = currentToday();
+        current.partner = today.mood;
+        current.partnerAt = Number(today.updatedAt) || Date.now();
+        moodSynced = true;
+      }
+
       state.lastSyncAt = formatDate(new Date());
       var incomingCode = String(data.bindCode || data.pairCode || '').slice(0, 6);
       if (incomingCode && !state.profile.bindCode) state.profile.bindCode = incomingCode;
@@ -725,7 +810,8 @@
       renderAll();
       var mismatch = incomingCode && state.profile.bindCode && incomingCode !== state.profile.bindCode;
       toast('合并完成：新增 ' + added + ' 条' + (updated ? '，更新 ' + updated + ' 条' : '') +
-        (mismatch ? '（绑定对象码不一致，请核对）' : ''));
+        (moodSynced ? '，已同步对方今天的状态' : '') +
+        (mismatch ? '（绑定对象码不一致，请核对）' : ''), moodSynced || added || updated ? 3600 : 2600);
   }
 
   function importSyncFile(file) {
@@ -785,6 +871,9 @@
         break;
       case 'mood':
         state.mood = Number(target.getAttribute('data-level'));
+        var moodToday = currentToday();
+        moodToday.mine = state.mood;
+        moodToday.mineAt = Date.now();
         saveState();
         renderAll();
         break;
@@ -879,6 +968,7 @@
           state.profile.anniversary = '';
           state.inviteCode = '';
           state.lastSyncAt = '';
+          if (state.todayStatus) state.todayStatus.partner = null;
           ui.bindDraft = null;
           saveState();
           closeModal();
