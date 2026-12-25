@@ -183,6 +183,19 @@ svg { display: block; }
   gap: 10px; flex-wrap: wrap;
 }
 .pair-note .hint { flex: 1; min-width: 140px; line-height: 1.6; }
+.live-indicator {
+  display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0;
+  padding: 4px 10px; border-radius: 10px; font-size: 11px; font-weight: 600;
+  background: var(--bg-soft); color: var(--text-sub);
+}
+.live-indicator .live-dot {
+  width: 6px; height: 6px; border-radius: 50%; background: currentColor; display: inline-block;
+}
+.live-indicator.is-live { color: var(--success); }
+.live-indicator.is-live .live-dot { animation: livePulse 2s infinite; }
+.live-indicator.is-wait { color: var(--brand-deep); }
+.live-indicator.is-offline { background: var(--warn-bg); color: var(--warn-text); }
+@keyframes livePulse { 0%, 100% { opacity: 1; } 50% { opacity: .3; } }
 
 /* ---------- 回忆预览与网格 ---------- */
 .preview-card { display: flex; align-items: center; gap: 14px; padding: 12px; cursor: pointer; }
