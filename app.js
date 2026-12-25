@@ -10,6 +10,7 @@
   var STORAGE_KEY = 'shiguang_web_v1';
   var DAY = 24 * 60 * 60 * 1000;
   var POLL_MS = 4000;
+  var PET = window.SGPet || null;
 
   // 仅含可公开的客户端配置，服务端按 Origin 校验
   var CLOUD_CONFIG = {
@@ -30,12 +31,16 @@
     chat: '<svg class="icon-inline" viewBox="0 0 22 22" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M3.5 5.5A2.5 2.5 0 0 1 6 3h10a2.5 2.5 0 0 1 2.5 2.5v8A2.5 2.5 0 0 1 16 16H9l-4 3v-3H6a2.5 2.5 0 0 1-2.5-2.5v-8z"/><path d="M7.5 8h7M7.5 11h4.5" stroke-linecap="round"/></svg>',
     photo: '<svg class="icon-inline" viewBox="0 0 22 22" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><rect x="2.5" y="4" width="17" height="14" rx="2.5"/><circle cx="8" cy="9" r="1.6"/><path d="M3 16l5-5 3.5 3.5L14 12l5 4"/></svg>',
     people: '<svg class="icon-inline" viewBox="0 0 44 44" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="17" cy="18" r="5"/><path d="M8 32c1-5 4-7 9-7s8 2 9 7" stroke-linecap="round"/><circle cx="29" cy="19" r="4.2"/><path d="M23 31c.6-4 3-6 6-6 3.4 0 5.8 2 6.4 6" stroke-linecap="round"/></svg>',
+    paw: '<svg class="icon-inline" viewBox="0 0 22 22" fill="currentColor"><ellipse cx="11" cy="14.4" rx="4.7" ry="3.9"/><ellipse cx="5" cy="9.8" rx="2" ry="2.7" transform="rotate(-18 5 9.8)"/><ellipse cx="8.9" cy="6.2" rx="2" ry="2.8"/><ellipse cx="13.1" cy="6.2" rx="2" ry="2.8"/><ellipse cx="17" cy="9.8" rx="2" ry="2.7" transform="rotate(18 17 9.8)"/></svg>',
+    coin: '<svg class="icon-inline" viewBox="0 0 20 20" fill="none"><circle cx="10" cy="10" r="7.3" fill="currentColor" opacity=".16"/><circle cx="10" cy="10" r="7.3" stroke="currentColor" stroke-width="1.5"/><path d="M10 6.1l1.15 2.35 2.55.35-1.85 1.8.45 2.55L10 11.95 7.7 13.15l.45-2.55L6.3 8.8l2.55-.35z" fill="currentColor"/></svg>',
+    edit: '<svg class="icon-inline" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 16l.6-3.2L13.4 4a1.7 1.7 0 0 1 2.4 0l.2.2a1.7 1.7 0 0 1 0 2.4L7.2 15.4 4 16z"/><path d="M12 5.6l2.4 2.4"/></svg>',
     chevron: '<svg class="icon-inline" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5l4.5 4.5L6 12.5"/></svg>'
   };
 
   var TABS = [
     { key: 'today', label: '今天', icon: 'sun' },
     { key: 'memories', label: '回忆', icon: 'image' },
+    { key: 'pet', label: '宠物', icon: 'paw' },
     { key: 'calm', label: '冷静', icon: 'drop' },
     { key: 'mine', label: '我的', icon: 'user' }
   ];
@@ -140,8 +145,22 @@
       calmDraft: '',
       lastAnalysis: null,
       remindCursor: 0,
-      live: freshLive()
+      live: freshLive(),
+      pet: freshPetState(),
+      petMeta: freshPetMeta()
     };
+  }
+
+  function freshPetState() {
+    if (PET) return PET.freshPet();
+    return {
+      species: '', palette: 0, name: '', points: 0, affection: 0,
+      owned: [], equipped: {}, scored: {}, fed: 0, plays: 0, playDay: '', createdAt: 0
+    };
+  }
+
+  function freshPetMeta() {
+    return { rev: 0, queue: [], synced: false };
   }
 
   function freshLive() {
@@ -198,6 +217,13 @@
       delete parsed.profile.pairCode;
       parsed.profile.name = parsed.profile.name || '我';
       parsed.profile.partnerName = parsed.profile.partnerName || 'TA';
+      parsed.pet = PET ? PET.normalizePet(parsed.pet) : freshPetState();
+      var pm = parsed.petMeta && typeof parsed.petMeta === 'object' ? parsed.petMeta : {};
+      parsed.petMeta = {
+        rev: typeof pm.rev === 'number' && pm.rev >= 0 ? Math.floor(pm.rev) : 0,
+        queue: Array.isArray(pm.queue) ? pm.queue.filter(function (op) { return op && typeof op === 'object'; }).slice(-200) : [],
+        synced: !!pm.synced
+      };
       return parsed;
     } catch (err) {
       return defaultState();
@@ -209,7 +235,14 @@
     tab: 'today',
     modal: null,
     edit: null,
-    bindDraft: null
+    bindDraft: null,
+    shopTab: 'cloth',
+    adopt: null,
+    adoptEditing: false,
+    sweet: null,
+    petSay: null,
+    petAnim: '',
+    renameDraft: null
   };
 
   function saveState() {
@@ -222,7 +255,9 @@
         todayStatus: state.todayStatus,
         calmDraft: state.calmDraft,
         remindCursor: state.remindCursor,
-        live: state.live
+        live: state.live,
+        pet: state.pet,
+        petMeta: state.petMeta
       }));
     } catch (err) {
       toast('本机存储空间不足，请减少照片后重试');
@@ -352,6 +387,21 @@
     });
   }
 
+  function safeSweet(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    var score = Math.round(Number(raw.score));
+    if (!isFinite(score)) return null;
+    return {
+      score: Math.max(0, Math.min(100, score)),
+      label: String(raw.label || '').slice(0, 8),
+      comment: String(raw.comment || '').slice(0, 90),
+      petLine: String(raw.petLine || '').slice(0, 40),
+      points: Math.max(0, Math.min(200, Math.round(Number(raw.points) || 0))),
+      engine: String(raw.engine || '').slice(0, 40),
+      at: Number(raw.at) || 0
+    };
+  }
+
   function mergeCloudItems(items) {
     if (!Array.isArray(items)) return false;
     var changed = false;
@@ -371,6 +421,8 @@
         author: String(m.author || '对方').slice(0, 16),
         createdAt: Number(m.createdAt) || Date.now()
       };
+      var inSweet = safeSweet(m.sweet);
+      if (inSweet) safe.sweet = inSweet;
       incomingIds[safe.id] = true;
       if (index[safe.id] === undefined) {
         index[safe.id] = state.memories.length;
@@ -379,7 +431,11 @@
       } else {
         var old = state.memories[index[safe.id]];
         if ((safe.createdAt || 0) > (old.createdAt || 0)) {
+          if (!safe.sweet && old.sweet) safe.sweet = old.sweet;
           state.memories[index[safe.id]] = safe;
+          changed = true;
+        } else if (safe.sweet && (!old.sweet || (safe.sweet.at || 0) > (old.sweet.at || 0))) {
+          old.sweet = safe.sweet;
           changed = true;
         }
       }
@@ -414,6 +470,9 @@
           if (typeof itemsRes.items_rev === 'number') state.live.itemsRev = itemsRes.items_rev;
         }
         state.live.lastPullAt = Date.now();
+        if (state.petMeta.queue.length || (PET && PET.hasData(state.pet) && !state.petMeta.synced)) {
+          petFlush();
+        }
         if (moodChanged || itemsChanged) {
           saveState();
           updateTodayPairCard();
@@ -447,6 +506,8 @@
         state.live.itemsRev = 0;
         return livePull();
       }).then(function () {
+        return petAfterJoin();
+      }).then(function () {
         saveState();
         renderAll();
         return res;
@@ -459,6 +520,8 @@
       liveCall('leave');
     }
     state.live = freshLive();
+    state.petMeta = freshPetMeta();
+    state.petMeta.synced = !(PET && PET.hasData(state.pet));
     if (state.todayStatus) {
       state.todayStatus.partner = null;
       state.todayStatus.partnerAt = 0;
@@ -468,8 +531,194 @@
   function startLivePolling() {
     if (liveTimer) return;
     liveTimer = setInterval(function () {
-      if (document.visibilityState === 'visible') livePull();
+      if (document.visibilityState === 'visible') {
+        livePull();
+        petPull();
+      }
     }, POLL_MS);
+  }
+
+  /* ---------- 养宠：云端同步（共用绑定对象码的房间，CAS 乐观锁 + 队列重放） ---------- */
+  var petFlushing = false;
+  var petPulling = false;
+
+  function petErrText(code) {
+    if (code === 'not_enough') return '积分还不够，去存一段甜蜜回忆赚积分吧';
+    if (code === 'limit') return '今天已经摸够它啦，明天再来～';
+    if (code === 'owned') return '已经拥有啦';
+    if (code === 'not_owned') return '先兑换才能使用哦';
+    if (code === 'empty_name') return '名字不能为空';
+    if (code === 'offline') return '云端暂时连不上，已先存在本机';
+    return '操作没成功，请稍后再试';
+  }
+
+  function petHasData() {
+    return !!(PET && PET.hasData(state.pet));
+  }
+
+  function petCommit(op) {
+    if (!PET) return { ok: false, code: 'no_pet' };
+    var res = PET.reducePet(state.pet, op);
+    if (!res.ok) return res;
+    state.petMeta.queue.push(op);
+    if (state.petMeta.queue.length > 200) {
+      state.petMeta.queue = state.petMeta.queue.slice(-200);
+    }
+    state.petMeta.synced = !state.live.connected;
+    saveState();
+    petFlush();
+    return res;
+  }
+
+  function petFlush(attempt) {
+    attempt = attempt || 0;
+    if (petFlushing || !PET) return;
+    var meta = state.petMeta;
+    if (!state.live.connected || !state.live.code || !state.live.token) {
+      meta.synced = false;
+      saveState();
+      updatePetLiveHint();
+      return;
+    }
+    if (!meta.queue.length && meta.synced) return;
+    petFlushing = true;
+    liveRpc('live_pet_save', {
+      p_code: state.live.code,
+      p_token: state.live.token,
+      p_pet: state.pet,
+      p_base_rev: meta.rev
+    }).then(function (res) {
+      petFlushing = false;
+      if (res && res.ok) {
+        meta.rev = typeof res.pet_rev === 'number' ? res.pet_rev : meta.rev + 1;
+        meta.queue = [];
+        meta.synced = true;
+        saveState();
+        updatePetLiveHint();
+        if (ui.tab === 'pet' && !ui.modal) renderAll();
+        return;
+      }
+      if (res && res.reason === 'conflict' && res.pet !== undefined && attempt < 4) {
+        // 对方同时改了：以云端最新状态为准，把还没确认的操作重放一遍（幂等）
+        state.pet = PET.normalizePet(res.pet);
+        meta.rev = typeof res.pet_rev === 'number' ? res.pet_rev : 0;
+        var pending = meta.queue.slice();
+        var keep = [];
+        var failCode = '';
+        for (var i = 0; i < pending.length; i += 1) {
+          var out = PET.reducePet(state.pet, pending[i]);
+          if (out.ok) keep.push(pending[i]);
+          else failCode = out.code;
+        }
+        meta.queue = keep;
+        meta.synced = false;
+        saveState();
+        if (failCode) toast(petErrText(failCode), 3200);
+        if (ui.tab === 'pet' && !ui.modal) renderAll();
+        petFlush(attempt + 1);
+        return;
+      }
+      if (res && (res.reason === 'unauthorized' || res.reason === 'not_found')) {
+        if (state.profile.bindCode) liveJoin(state.profile.bindCode);
+      }
+      meta.synced = false;
+      saveState();
+      updatePetLiveHint();
+    }).catch(function () {
+      petFlushing = false;
+      state.petMeta.synced = false;
+      saveState();
+      updatePetLiveHint();
+    });
+  }
+
+  function petAfterJoin() {
+    if (!PET || !state.live.connected || !state.live.code || !state.live.token) return Promise.resolve();
+    return liveRpc('live_pet_pull', {
+      p_code: state.live.code, p_token: state.live.token
+    }).then(function (res) {
+      if (!res || !res.ok) return;
+      var rev = typeof res.pet_rev === 'number' ? res.pet_rev : 0;
+      var remote = res.pet ? PET.normalizePet(res.pet) : null;
+      var local = state.pet;
+      var pending = state.petMeta.queue.slice();
+      if (remote && PET.hasData(local)) {
+        var merged = PET.mergePet(remote, local);
+        state.pet = merged.pet;
+        state.petMeta.rev = rev;
+        var keep = [];
+        var failCode = '';
+        for (var i = 0; i < pending.length; i += 1) {
+          var out = PET.reducePet(state.pet, pending[i]);
+          if (out.ok) keep.push(pending[i]);
+          else failCode = out.code;
+        }
+        state.petMeta.queue = keep;
+        state.petMeta.synced = !merged.changed && !keep.length;
+        saveState();
+        if (failCode) toast(petErrText(failCode), 3000);
+        if (!state.petMeta.synced) petFlush();
+      } else if (remote) {
+        state.pet = remote;
+        state.petMeta.rev = rev;
+        state.petMeta.queue = [];
+        state.petMeta.synced = true;
+        saveState();
+      } else if (PET.hasData(local)) {
+        state.petMeta.rev = 0;
+        state.petMeta.queue = pending;
+        state.petMeta.synced = false;
+        saveState();
+        petFlush();
+      } else {
+        state.petMeta.rev = rev;
+        state.petMeta.queue = [];
+        state.petMeta.synced = true;
+        saveState();
+      }
+    });
+  }
+
+  function petPull() {
+    if (!PET || petPulling || petFlushing || !cloudReady()) return Promise.resolve();
+    if (!state.live.connected || !state.live.code || !state.live.token) return Promise.resolve();
+    if (state.petMeta.queue.length) { petFlush(); return Promise.resolve(); }
+    petPulling = true;
+    return liveRpc('live_pet_pull', {
+      p_code: state.live.code, p_token: state.live.token
+    }).then(function (res) {
+      petPulling = false;
+      if (!res || !res.ok) return;
+      if (petFlushing || state.petMeta.queue.length) return;
+      var rev = typeof res.pet_rev === 'number' ? res.pet_rev : 0;
+      var remote = res.pet ? PET.normalizePet(res.pet) : null;
+      if (rev !== state.petMeta.rev) {
+        state.petMeta.rev = rev;
+        state.pet = remote || PET.freshPet();
+        state.petMeta.synced = true;
+        saveState();
+        if (ui.tab === 'pet' && !ui.modal) renderAll();
+        return;
+      }
+      if (!remote && PET.hasData(state.pet) && !state.petMeta.synced) {
+        state.petMeta.rev = 0;
+        petFlush();
+      }
+    }).catch(function () { petPulling = false; });
+  }
+
+  function updatePetLiveHint() {
+    var el = document.querySelector('.shop-live-hint');
+    if (el) el.textContent = petLiveHint();
+  }
+
+  function petLiveHint() {
+    if (!state.profile.paired) return '绑定对象后，你们会一起养这只小家伙';
+    if (!cloudReady()) return '离线模式 · 宠物先存在本机';
+    if (!state.live.connected) return '云端连接中…';
+    if (!state.live.partnerJoined) return '把绑定对象码发给对方，一起养它';
+    if (state.petMeta.queue.length || petFlushing) return '正在同步…';
+    return '已和对方实时同步';
   }
 
   function initCloud() {
@@ -1013,6 +1262,246 @@
     });
   }
 
+  /* ---------- 养宠：AI 甜蜜指数 ---------- */
+  var sweetBusy = {};
+
+  function sweetUserPrompt(m) {
+    var lines = (m.chatLines || []).join('\n').slice(0, 500);
+    return [
+      '宠物：' + (state.pet.species === 'cat' ? '小猫' : '小狗'),
+      '标题：' + (m.title || ''),
+      '日期：' + (m.date || ''),
+      '照片数量：' + ((m.photos && m.photos.length) || 0),
+      '聊天摘录：',
+      lines || '（未填写）'
+    ].join('\n');
+  }
+
+  function aiSweetness(memory, handlers) {
+    return streamLlm({
+      system: PET.SWEET_PROMPT,
+      user: sweetUserPrompt(memory),
+      temperature: 0.7,
+      json: true,
+      onModel: handlers && handlers.onModel,
+      onDelta: handlers && handlers.onDelta
+    }).then(function (res) {
+      var out;
+      try {
+        out = PET.parseSweet(res.text, state.pet.species || 'dog');
+      } catch (err) {
+        if (!err.code) err.code = 'bad_output';
+        throw err;
+      }
+      out._model = (res.model && (res.model.name || res.model.id)) || '';
+      return out;
+    });
+  }
+
+  function scoreMemory(m) {
+    if (!PET || !m || m.sweet || sweetBusy[m.id]) return;
+    var memId = m.id;
+    sweetBusy[memId] = true;
+    ui.sweet = {
+      memId: memId,
+      title: m.title || '这段回忆',
+      phase: 'loading',
+      partial: '',
+      result: null,
+      aff: 0,
+      already: false,
+      fallback: false
+    };
+    renderSweetModal();
+    var job;
+    if (llmReady()) {
+      job = aiSweetness(m, {
+        onDelta: function (raw) {
+          if (!ui.sweet || ui.sweet.memId !== memId || ui.sweet.phase !== 'loading') return;
+          var c = extractPartialJsonString(raw, 'comment');
+          if (c && c.length > ui.sweet.partial.length) {
+            ui.sweet.partial = c.slice(0, 60);
+            var el = document.getElementById('sweetStream');
+            if (el) el.textContent = '「' + ui.sweet.partial + (c.length >= 60 ? '…' : '') + '」';
+          }
+        }
+      });
+    } else {
+      job = Promise.reject((function () { var e = new Error('offline'); e.code = 'offline'; return e; })());
+    }
+    job.then(function (res) {
+      finishSweet(memId, res, false, '');
+    }).catch(function (err) {
+      var fb = PET.localSweetness(m, state.pet.species || 'dog');
+      fb._model = '';
+      finishSweet(memId, fb, true, llmErrorCode(err));
+    });
+  }
+
+  function finishSweet(memId, res, fallback, errCode) {
+    delete sweetBusy[memId];
+    var m = state.memories.find(function (x) { return x.id === memId; });
+    if (!m) {
+      if (ui.sweet && ui.sweet.memId === memId) { closeModal(); renderAll(); }
+      return;
+    }
+    var score = Math.max(0, Math.min(100, Math.round(Number(res.score) || 60)));
+    var photos = (m.photos && m.photos.length) || 0;
+    var lines = (m.chatLines && m.chatLines.length) || 0;
+    var points = PET.calcSweetPoints(score, photos, lines);
+    var engine = fallback
+      ? (errCode === 'offline' ? '本地规则估算（AI 未连接）' : '本地规则估算（AI 暂时不可用）')
+      : ('云端大模型' + (res._model ? ' · ' + res._model : ''));
+    var sweet = {
+      score: score,
+      label: String(res.label || PET.sweetLabelOf(score)).slice(0, 8),
+      comment: String(res.comment || '').slice(0, 90),
+      petLine: String(res.petLine || '').slice(0, 40),
+      points: points,
+      engine: engine,
+      at: Date.now()
+    };
+    m.sweet = sweet;
+    saveState();
+    liveItemWrite('upsert', m);
+    var earn = petCommit({ t: 'earn', memId: memId, points: points });
+    var already = !!(earn && earn.ok && earn.code === 'already');
+    var aff = (earn && earn.ok && earn.code !== 'already') ? (earn.affection || 0) : 0;
+
+    if (ui.sweet && ui.sweet.memId === memId) {
+      ui.sweet.phase = 'done';
+      ui.sweet.result = sweet;
+      ui.sweet.aff = aff;
+      ui.sweet.already = already;
+      ui.sweet.fallback = fallback;
+      if (fallback) toast('AI 暂时不可用，已用本地规则估算甜蜜指数', 3200);
+      renderAll();
+      renderSweetModal();
+      animateSweetNumbers(score, already ? 0 : points, aff);
+      burstSweetHearts();
+    } else {
+      toast('「' + (m.title || '这段回忆') + '」甜蜜指数 ' + score + '，+' + points + ' 积分已到账', 3600);
+      if (ui.tab !== 'calm') renderAll();
+    }
+  }
+
+  function petMiniAva() {
+    if (!PET || !state.pet.species) {
+      return '<span class="pet-mini-fallback">' + ICONS.paw + '</span>';
+    }
+    return '<span class="pet-mini-ava">' + PET.petOnlySvg(state.pet) + '</span>';
+  }
+
+  function renderSweetModal() {
+    var s = ui.sweet;
+    if (!s) return;
+    var heartIcon = ICONS.heart.replace('class="icon-inline"', 'class="icon-sm"');
+    if (s.phase === 'loading') {
+      openModal(
+        '<div class="modal sweet-modal" role="dialog" aria-modal="true" aria-label="甜蜜指数评估中">' +
+        '<div class="sweet-top"><span class="tag-pill sweet-pill">' + heartIcon + ' 甜蜜指数</span>' +
+        '<button type="button" class="sweet-skip" data-action="sweet-skip">先不看</button></div>' +
+        '<div class="sweet-loading-ring"><span class="sweet-heart-beat">' + ICONS.heart + '</span></div>' +
+        '<h2 class="modal-title">正在回味「' + esc(s.title) + '」</h2>' +
+        '<div class="sweet-stream" id="sweetStream">' + (s.partial ? '「' + esc(s.partial) + '」' : '正在让 AI 感受这段回忆的甜度…') + '</div>' +
+        '<div class="hint" style="line-height:1.6">AI 会结合标题、聊天摘录与照片数量来评估<br>不会把内容发给对方以外的人</div>' +
+        '</div>'
+      );
+      return;
+    }
+    var r = s.result;
+    if (!r) return;
+    var petName = state.pet.species ? (state.pet.name || (PET ? PET.SPECIES_META[state.pet.species].defaultName : '')) : '';
+    openModal(
+      '<div class="modal sweet-modal" role="dialog" aria-modal="true" aria-label="甜蜜指数结果">' +
+      '<div class="sweet-top"><span class="tag-pill sweet-pill">' + heartIcon + ' 甜蜜指数</span>' +
+      '<span class="sweet-mem-title">' + esc(s.title) + '</span></div>' +
+      '<div class="sweet-dial" style="--p:0"><div class="sweet-dial-inner">' +
+      '<span class="sweet-score" id="sweetScore">0</span><span class="sweet-of">/ 100</span></div></div>' +
+      '<div class="sweet-label-row"><span class="sweet-label">' + esc(r.label) + '</span></div>' +
+      '<div class="sweet-comment">' + esc(r.comment) + '</div>' +
+      '<div class="sweet-rewards">' +
+      '<div class="sweet-reward"><span class="sweet-reward-ic coin">' + ICONS.coin + '</span>' +
+      '<span class="sweet-reward-num" id="sweetPts">+0</span>' +
+      '<span class="sweet-reward-lb">' + (s.already ? '积分已由对方领取' : '甜蜜积分') + '</span></div>' +
+      '<div class="sweet-reward"><span class="sweet-reward-ic heart">' + ICONS.heart + '</span>' +
+      '<span class="sweet-reward-num" id="sweetAff">+0</span>' +
+      '<span class="sweet-reward-lb">亲密度</span></div>' +
+      '</div>' +
+      '<div class="sweet-petline"><span class="sweet-pet-ava">' + petMiniAva() + '</span>' +
+      '<span>' + (petName ? esc(petName) + '：' : '') + '「' + esc(r.petLine) + '」</span></div>' +
+      '<button type="button" class="btn btn-primary" data-action="sweet-close">收下这份甜</button>' +
+      '<div class="sweet-foot">' + (s.fallback ? 'AI 暂时不可用，本次为本地规则估算并发放积分' : '由 AI 结合标题、聊天摘录与照片数量评估 · ' + esc(r.engine || '')) +
+      '</div>' +
+      '</div>'
+    );
+  }
+
+  function animateSweetNumbers(score, points, aff) {
+    var t0 = 0;
+    var dur = 680;
+    function step(now) {
+      if (!t0) t0 = now;
+      var p = Math.min(1, (now - t0) / dur);
+      var e = 1 - Math.pow(1 - p, 3);
+      var sEl = document.getElementById('sweetScore');
+      var pEl = document.getElementById('sweetPts');
+      var aEl = document.getElementById('sweetAff');
+      var dial = document.querySelector('.sweet-dial');
+      var cur = Math.round(score * e);
+      if (sEl) sEl.textContent = String(cur);
+      if (pEl) pEl.textContent = '+' + Math.round(points * e);
+      if (aEl) aEl.textContent = '+' + Math.round(aff * e);
+      if (dial) dial.style.setProperty('--p', (score * e).toFixed(1));
+      if (p < 1 && window.requestAnimationFrame) {
+        window.requestAnimationFrame(step);
+      } else {
+        if (sEl) sEl.textContent = String(score);
+        if (pEl) pEl.textContent = '+' + Math.round(points);
+        if (aEl) aEl.textContent = '+' + Math.round(aff);
+        if (dial) dial.style.setProperty('--p', String(score));
+      }
+    }
+    if (window.requestAnimationFrame) window.requestAnimationFrame(step);
+    else {
+      var sEl = document.getElementById('sweetScore');
+      if (sEl) sEl.textContent = String(score);
+    }
+  }
+
+  function burstSweetHearts() {
+    var dial = document.querySelector('.sweet-dial');
+    if (!dial) return;
+    burstHeartsAt(dial, 7);
+  }
+
+  function burstHeartsAt(anchor, count) {
+    if (!anchor || !anchor.getBoundingClientRect) return;
+    var r = anchor.getBoundingClientRect();
+    var cx = r.left + r.width / 2;
+    var cy = r.top + r.height * 0.45;
+    for (var i = 0; i < count; i += 1) {
+      var h = document.createElement('span');
+      h.className = 'burst-heart';
+      h.innerHTML = ICONS.heart;
+      var dx = Math.round((Math.random() - 0.5) * 150);
+      var dy = -Math.round(50 + Math.random() * 70);
+      h.style.left = (cx + (Math.random() - 0.5) * 30) + 'px';
+      h.style.top = cy + 'px';
+      h.style.setProperty('--dx', dx + 'px');
+      h.style.setProperty('--dy', dy + 'px');
+      h.style.setProperty('--rot', Math.round((Math.random() - 0.5) * 60) + 'deg');
+      h.style.animationDelay = (i * 45) + 'ms';
+      document.body.appendChild(h);
+      (function (node) { setTimeout(function () { if (node.parentNode) node.parentNode.removeChild(node); }, 1600); })(h);
+    }
+  }
+
+  function burstHeartsById(id, count) {
+    var el = document.getElementById(id);
+    if (el) burstHeartsAt(el, count);
+  }
+
   function pickMemory() {
     var pool = state.memories.filter(function (m) {
       return photoCount(m) > 0 || (m.chatLines && m.chatLines.length > 0);
@@ -1183,6 +1672,13 @@
       '<div><div class="stat-num">' + (p.paired ? '2 人' : '未绑定') + '</div><div class="stat-label">' + (p.paired ? '绑定对象码 ' + esc(p.bindCode) : '绑定对象码') + '</div></div>' +
       '</div>' +
 
+      '<button type="button" class="sweet-banner" data-action="go-pet">' +
+      '<span class="sweet-banner-ic">' + ICONS.paw + '</span>' +
+      '<span class="grow"><span class="sweet-banner-title">' + (state.pet.species ? esc(state.pet.name || '小家伙') + ' 正在等你们攒积分' : '领养一只小宠物，把甜蜜攒成积分') + '</span>' +
+      '<span class="sweet-banner-sub">上传照片 / 聊天摘录 → AI 识别甜蜜指数 → 积分换服装与道具</span></span>' +
+      '<span class="sweet-banner-pts">' + ICONS.coin + (state.pet.points || 0) + '</span>' +
+      '</button>' +
+
       '<div class="card rel-card" data-action="bind-open" role="button" tabindex="0">' +
       '<span class="avatar-circle">' + ICONS.heart + '</span>' +
       '<span class="grow"><span class="rel-name">' + (p.paired ? '已绑定对象 · ' + esc(p.partnerName) : '绑定亲密对象') + '</span>' +
@@ -1259,6 +1755,150 @@
     return html;
   }
 
+  /* ---------- 渲染：养宠 ---------- */
+  function renderPet() {
+    if (!PET) {
+      return '<div class="main-inner pet-page"><div class="empty-state"><div class="empty-icon">' + ICONS.paw + '</div>' +
+        '<div class="empty-title">宠物模块暂时没加载出来</div>' +
+        '<div class="empty-desc">请刷新页面重试；若仍看不到，请确认 pet.js 已一起发布</div></div></div>';
+    }
+    if (!state.pet.species || ui.adoptEditing) return renderAdoptPage();
+    return renderPetHome();
+  }
+
+  function renderAdoptPage() {
+    var editing = !!ui.adoptEditing;
+    if (!ui.adopt) {
+      ui.adopt = { species: 'dog', palette: 0, name: '' };
+    }
+    var ad = ui.adopt;
+    if (ad.species !== 'cat' && ad.species !== 'dog') ad.species = 'dog';
+    var pals = PET.paletteList(ad.species);
+    if (!pals[ad.palette]) ad.palette = 0;
+    var meta = PET.SPECIES_META[ad.species];
+    var previewPet = { species: ad.species, palette: ad.palette, owned: [], equipped: {} };
+    var cards = ['dog', 'cat'].map(function (sp) {
+      var pv = { species: sp, palette: ad.species === sp ? ad.palette : 0, owned: [], equipped: {} };
+      var m = PET.SPECIES_META[sp];
+      return '<button type="button" class="adopt-species' + (ad.species === sp ? ' active' : '') + '" ' +
+        'data-action="adopt-species" data-species="' + sp + '" aria-pressed="' + (ad.species === sp) + '">' +
+        '<span class="adopt-art">' + PET.petOnlySvg(pv) + '</span>' +
+        '<span class="adopt-name">' + m.label + '</span>' +
+        '<span class="adopt-intro">' + m.intro + '</span>' +
+        (ad.species === sp ? '<span class="adopt-check">' + ICONS.check + '</span>' : '') +
+        '</button>';
+    }).join('');
+    var swatches = pals.map(function (p, i) {
+      return '<button type="button" class="swatch' + (ad.palette === i ? ' active' : '') + '" data-action="adopt-palette" data-palette="' + i + '" ' +
+        'style="--sw:' + p.body + ';--sw2:' + p.ear + '" aria-pressed="' + (ad.palette === i) + '"><i></i><span>' + p.name + '</span></button>';
+    }).join('');
+    return '<div class="main-inner pet-page">' +
+      '<div class="page-heading"><h1 class="page-title">' + (editing ? '重新领养一只' : '领养一只小宠物') + '</h1>' +
+      '<p class="page-sub">' + (editing ? '积分、服装和道具都会保留' : '它会陪你们一起，把甜蜜回忆攒成积分') + '</p></div>' +
+      '<div class="card adopt-card">' +
+      '<div class="adopt-stage">' + PET.petOnlySvg(previewPet) +
+      '<span class="adopt-bubble">' + (ad.species === 'cat' ? '喵～你会选我吗？' : '汪！快带我回家吧') + '</span></div>' +
+      '<div class="adopt-section-title">选一只</div>' +
+      '<div class="adopt-species-row">' + cards + '</div>' +
+      '<div class="adopt-section-title">毛色</div>' +
+      '<div class="swatch-row">' + swatches + '</div>' +
+      '<div class="adopt-section-title">给它起个名字</div>' +
+      '<input class="field-input" data-adopt-field="name" maxlength="8" placeholder="' + meta.defaultName + '" value="' + esc(ad.name || '') + '" aria-label="宠物名字" />' +
+      '<button type="button" class="btn btn-primary" data-action="adopt-confirm" style="margin-top:16px">' + (editing ? '就换成这只' : '就是它了，带它回家') + '</button>' +
+      (editing ? '<button type="button" class="btn btn-secondary" data-action="pet-readopt-cancel" style="margin-top:10px">还是原来的小家伙</button>' : '') +
+      '<div class="adopt-foot">积分来自上传回忆的「甜蜜指数」 · 服装和道具都在小店里用积分兑换</div>' +
+      '</div>' +
+      (editing ? '' :
+        '<div class="card adopt-how"><div class="rel-name">怎么玩</div>' +
+        '<div class="how-row"><span class="how-ic">' + ICONS.photo + '</span><span><b>上传照片或聊天摘录</b><br>AI 会给出 0-100 的甜蜜指数，并奖励积分与亲密度</span></div>' +
+        '<div class="how-row"><span class="how-ic">' + ICONS.paw + '</span><span><b>用积分装扮它</b><br>换帽子、围巾、玩具和房间摆设，还有小零食可以喂</span></div>' +
+        '<div class="how-row"><span class="how-ic">' + ICONS.people + '</span><span><b>和对象一起养</b><br>绑定后双方赚的积分、买的物品和宠物状态会自动同步</span></div>' +
+        '</div>') +
+      '</div>';
+  }
+
+  function shopItemHtml(it) {
+    var pet = state.pet;
+    var owned = pet.owned.indexOf(it.id) >= 0;
+    var equipped = !!(owned && it.slot && pet.equipped[it.slot] === it.id);
+    var btn;
+    if (it.kind === 'food') {
+      btn = '<button type="button" class="shop-btn is-buy' + (pet.points < it.price ? ' is-short' : '') + '" data-action="shop-item" data-id="' + it.id + '">' +
+        ICONS.coin + it.price + ' · 喂它</button>';
+    } else if (!owned) {
+      btn = '<button type="button" class="shop-btn is-buy' + (pet.points < it.price ? ' is-short' : '') + '" data-action="shop-item" data-id="' + it.id + '">' +
+        ICONS.coin + it.price + ' · 兑换</button>';
+    } else if (equipped) {
+      btn = '<button type="button" class="shop-btn is-on" data-action="shop-item" data-id="' + it.id + '">已穿上 · 点此脱下</button>';
+    } else {
+      btn = '<button type="button" class="shop-btn is-owned" data-action="shop-item" data-id="' + it.id + '">' +
+        (it.slot === 'toy' || it.slot === 'decor' ? '摆上' : '穿上') + '</button>';
+    }
+    var kindLabel;
+    if (it.kind === 'wear') kindLabel = (PET.SLOT_LABEL[it.slot] || '服装');
+    else if (it.kind === 'food') kindLabel = '零食 · 亲密 +' + it.gain;
+    else if (it.kind === 'toy') kindLabel = '玩具';
+    else kindLabel = '房间摆设';
+    return '<div class="shop-item' + (equipped ? ' is-equipped' : '') + (owned ? ' is-owned' : '') + '">' +
+      '<div class="shop-art">' + PET.itemIcon(it.id) + '</div>' +
+      '<div class="shop-info"><div class="shop-name">' + esc(it.name) + '</div>' +
+      '<div class="shop-kind">' + esc(kindLabel) + '</div>' +
+      '<div class="shop-desc">' + esc(it.desc) + '</div></div>' +
+      btn + '</div>';
+  }
+
+  function renderPetHome() {
+    var pet = state.pet;
+    var lvl = PET.levelOf(pet.affection);
+    var say = (ui.petSay && ui.petSay.until > Date.now()) ? ui.petSay.text : PET.speech('idle', pet);
+    var tab = ui.shopTab === 'prop' ? 'prop' : 'cloth';
+    var items = PET.CATALOG.filter(function (it) { return it.cat === tab; });
+    var itemsHtml = items.map(shopItemHtml).join('');
+
+    return '<div class="main-inner pet-page">' +
+      '<div class="page-heading"><h1 class="page-title">我们的小宠物</h1>' +
+      '<p class="page-sub">用甜蜜回忆攒积分，把它养得更好</p></div>' +
+
+      '<div class="pet-stage' + (ui.petAnim === 'happy' ? ' is-happy' : '') + '" id="petStage">' +
+      PET.stageSvg(pet) +
+      '<div class="pet-bubble" id="petBubble">' + esc(say) + '</div>' +
+      '<div class="pet-stage-top">' +
+      '<div class="pet-id"><span class="pet-name">' + esc(pet.name || PET.SPECIES_META[pet.species].defaultName) + '</span>' +
+      '<span class="pet-lv">Lv.' + lvl.lv + ' · ' + esc(lvl.title) + '</span></div>' +
+      '<div class="pet-points" aria-label="甜蜜积分">' + ICONS.coin + '<span>' + pet.points + '</span></div>' +
+      '</div>' +
+      '<div class="pet-stage-bottom">' +
+      '<div class="aff-row"><span class="aff-label">亲密度 ' + pet.affection + '</span>' +
+      '<div class="aff-bar"><i style="width:' + lvl.pct + '%"></i></div>' +
+      '<span class="aff-num">' + (lvl.maxed ? '已满级' : '再 ' + lvl.remain + ' 升级') + '</span></div>' +
+      '</div>' +
+      '</div>' +
+
+      '<div class="pet-actions">' +
+      '<button type="button" class="pet-action" data-action="pet-touch"><span class="pa-ic">' + ICONS.heart + '</span><span>摸摸它</span></button>' +
+      '<button type="button" class="pet-action" data-action="shop-jump" data-tab="prop"><span class="pa-ic">' + ICONS.coin + '</span><span>喂食 · 玩具</span></button>' +
+      '<button type="button" class="pet-action" data-action="shop-jump" data-tab="cloth"><span class="pa-ic">' + ICONS.paw + '</span><span>换装</span></button>' +
+      '<button type="button" class="pet-action" data-action="pet-rename"><span class="pa-ic">' + ICONS.edit + '</span><span>改名</span></button>' +
+      '</div>' +
+
+      '<div class="card shop-card" id="shopCard">' +
+      '<div class="row-between" style="margin-bottom:12px"><div><div class="rel-name">甜蜜小店</div>' +
+      '<div class="hint shop-live-hint">' + esc(petLiveHint()) + '</div></div>' +
+      '<span class="tag-pill shop-pts">' + ICONS.coin + ' ' + pet.points + '</span></div>' +
+      '<div class="shop-tabs" role="tablist">' +
+      '<button type="button" class="shop-tab' + (tab === 'cloth' ? ' active' : '') + '" data-action="shop-tab" data-tab="cloth" role="tab" aria-selected="' + (tab === 'cloth') + '">服装</button>' +
+      '<button type="button" class="shop-tab' + (tab === 'prop' ? ' active' : '') + '" data-action="shop-tab" data-tab="prop" role="tab" aria-selected="' + (tab === 'prop') + '">道具</button>' +
+      '</div>' +
+      '<div class="shop-grid">' + itemsHtml + '</div>' +
+      '<div class="hint shop-tip">积分来自上传回忆的甜蜜指数：照片和聊天摘录越用心，小家伙过得越好～</div>' +
+      '</div>' +
+
+      '<button type="button" class="btn btn-secondary" data-action="go-memories">去存一段回忆，赚甜蜜积分</button>' +
+      '<div class="pet-more"><span>积分来自上传回忆的甜蜜指数</span><span>·</span>' +
+      '<button type="button" class="pet-link" data-action="pet-readopt">重新领养（保留积分与物品）</button></div>' +
+      '</div>';
+  }
+
   /* ---------- 渲染：我的 ---------- */
   function renderMine() {
     return '<div class="main-inner">' +
@@ -1270,6 +1910,7 @@
         ? (state.live.partnerJoined ? '绑定对象 · 实时同步中' : '绑定对象 · 等待对方加入')
         : '绑定对象 · 同步连接中') + '</div></span>' + liveBadgeHtml() + '</div>' +
       '<div class="card menu-card">' +
+      '<button type="button" class="menu-item" data-action="go-pet"><span>我们的宠物' + (state.pet.species ? ' · ' + esc(state.pet.name || '') : '') + '</span><span class="chevron">' + ICONS.chevron + '</span></button>' +
       '<button type="button" class="menu-item" data-action="bind-open"><span>绑定对象码设置</span><span class="chevron">' + ICONS.chevron + '</span></button>' +
       (state.profile.paired || state.profile.bound
         ? '<button type="button" class="menu-item danger" data-action="bind-unbind"><span>取消绑定</span><span class="chevron">' + ICONS.chevron + '</span></button>'
@@ -1289,13 +1930,14 @@
       '<div class="sub-text">· 绑定对象码请只发给信任的人</div></div>' +
       '<div class="card" style="border:1px solid var(--line);box-shadow:none">' +
       '<div class="rel-name" style="margin-bottom:6px">关于此网页版</div>' +
-      '<div class="hint" style="line-height:1.8">当前为云端实时同步版：两人使用同一绑定对象码后，今日状态与共同回忆自动同步；冷静页语气识别优先使用云端大模型，异常时自动回退本地关键词规则；未接入账号登录与消息推送。</div></div>' +
+      '<div class="hint" style="line-height:1.8">当前为云端实时同步版：两人使用同一绑定对象码后，今日状态、共同回忆与养宠进度自动同步；上传回忆后由 AI 评估甜蜜指数并奖励积分，可在甜蜜小店兑换服装与道具；冷静页语气识别优先使用云端大模型，异常时自动回退本地关键词规则；未接入账号登录与消息推送。</div></div>' +
       '</div>';
   }
 
   function renderAll() {
     renderNav();
     var mainHtml = ui.tab === 'memories' ? renderMemories()
+      : ui.tab === 'pet' ? renderPet()
       : ui.tab === 'mine' ? renderMine()
       : ui.tab === 'calm' ? renderCalmPanel()
       : renderToday();
@@ -1314,6 +1956,8 @@
     ui.modal = null;
     ui.edit = null;
     ui.bindDraft = null;
+    ui.sweet = null;
+    ui.renameDraft = null;
   }
 
   function openMemoryRemind(memory) {
@@ -1365,9 +2009,27 @@
       return '<div class="picker-item"><img src="' + esc(src) + '" alt="已选照片 ' + (i + 1) + '" />' +
         '<button type="button" class="picker-remove" data-action="picker-remove" data-index="' + i + '" aria-label="移除照片">×</button></div>';
     }).join('');
+    var sweetHtml = '';
+    if (d.id) {
+      var curMem = state.memories.find(function (m) { return m.id === d.id; });
+      if (curMem && curMem.sweet) {
+        sweetHtml = '<div class="sweet-strip"><div class="sweet-strip-score">' + curMem.sweet.score + '<small>甜</small></div>' +
+          '<div class="grow"><div class="sweet-strip-title">甜蜜指数 · ' + esc(curMem.sweet.label) + '</div>' +
+          '<div class="hint">已入账 +' + curMem.sweet.points + ' 积分 · ' + esc(curMem.sweet.engine || '') + '</div></div></div>';
+      } else if (curMem) {
+        sweetHtml = '<div class="sweet-strip is-todo">' +
+          '<div class="grow"><div class="sweet-strip-title">这段回忆还没测过甜蜜指数</div>' +
+          '<div class="hint">测一测可领积分与亲密度，每段回忆只奖励一次</div></div>' +
+          '<button type="button" class="btn btn-primary btn-sm" data-action="score-memory" data-id="' + esc(d.id) + '">测测看</button></div>';
+      }
+    } else {
+      sweetHtml = '<div class="sweet-inline-hint">' + ICONS.heart +
+        '<span>保存后 AI 会自动识别这段回忆的甜蜜指数，并奖励甜蜜积分</span></div>';
+    }
     openModal(
       '<div class="modal" role="dialog" aria-modal="true" aria-labelledby="editTitle">' +
       '<h2 class="modal-title" id="editTitle">' + (d.id ? '编辑回忆' : '存一段回忆') + '</h2>' +
+      sweetHtml +
       '<div><label class="field-label" for="fTitle">标题</label>' +
       '<input id="fTitle" class="field-input" data-edit-field="title" maxlength="30" placeholder="给这段回忆起个名字" value="' + esc(d.title) + '" /></div>' +
       '<div><label class="field-label" for="fDate">日期</label>' +
@@ -1546,17 +2208,19 @@
     if (!d) return;
     var lines = d.chatText.split('\n').map(function (s) { return s.trim(); }).filter(Boolean);
     if (!lines.length && !d.photos.length) { toast('写点什么或选一张照片吧'); return; }
+    var prevMem = d.id ? state.memories.find(function (m) { return m.id === d.id; }) : null;
     var item = {
       id: d.id || uid(),
       title: d.title.trim() || (lines[0] ? lines[0].slice(0, 18) : '一段共同回忆'),
       date: d.date.trim() || formatDate(new Date()),
       chatLines: lines,
       photos: d.photos.slice(),
-      author: d.id
-        ? ((state.memories.find(function (m) { return m.id === d.id; }) || {}).author || state.profile.name || '我')
+      author: prevMem
+        ? (prevMem.author || state.profile.name || '我')
         : (state.profile.name || '我'),
-      createdAt: d.id ? (state.memories.find(function (m) { return m.id === d.id; }) || {}).createdAt || Date.now() : Date.now()
+      createdAt: prevMem ? (prevMem.createdAt || Date.now()) : Date.now()
     };
+    if (prevMem && prevMem.sweet) item.sweet = prevMem.sweet;
     if (d.id) {
       state.memories = state.memories.map(function (m) { return m.id === d.id ? item : m; });
     } else {
@@ -1565,12 +2229,18 @@
     saveState();
     closeModal();
     renderAll();
-    toast('已存好，正在同步给对方');
+    toast(d.id ? '已保存，正在同步给对方' : '已存好，正在感受这段回忆的甜度…');
     liveItemWrite('upsert', item).then(function (res) {
       if (res && res.ok === false && res.reason !== 'offline') {
         toast('已存到本机，云端同步暂时失败，稍后重试');
       }
     });
+    if (!d.id) {
+      setTimeout(function () {
+        var cur = state.memories.find(function (m) { return m.id === item.id; });
+        if (cur) scoreMemory(cur);
+      }, 80);
+    }
   }
 
   function safePhotos(list) {
@@ -1582,6 +2252,149 @@
         /^https:\/\//i.test(src)
       );
     }).slice(0, 9);
+  }
+
+  /* ---------- 养宠业务动作 ---------- */
+  function sayPet(text, ms) {
+    if (!PET) return;
+    ui.petSay = { text: text, until: Date.now() + (ms || 3200) };
+    var el = document.getElementById('petBubble');
+    if (el) el.textContent = text;
+    var until = ui.petSay.until;
+    setTimeout(function () {
+      if (ui.tab !== 'pet' || !state.pet.species) return;
+      if (ui.petSay && ui.petSay.until === until && Date.now() >= until) {
+        var b = document.getElementById('petBubble');
+        if (b) b.textContent = PET.speech('idle', state.pet);
+      }
+    }, (ms || 3200) + 80);
+  }
+
+  function resetPetAnim(ms) {
+    setTimeout(function () {
+      ui.petAnim = '';
+      var s = document.getElementById('petStage');
+      if (s) s.classList.remove('is-happy');
+    }, ms || 900);
+  }
+
+  function confirmAdopt() {
+    if (!PET) return;
+    var ad = ui.adopt || { species: 'dog', palette: 0, name: '' };
+    var species = ad.species === 'cat' ? 'cat' : 'dog';
+    var name = PET.normalizeName(ad.name) || PET.SPECIES_META[species].defaultName;
+    var editing = !!ui.adoptEditing;
+    var res = petCommit(editing
+      ? { t: 'readopt', species: species, palette: ad.palette || 0, name: name }
+      : { t: 'adopt', species: species, palette: ad.palette || 0, name: name });
+    if (!res.ok) { toast(petErrText(res.code), 3000); return; }
+    ui.adopt = null;
+    ui.adoptEditing = false;
+    if (!editing) ui.shopTab = 'cloth';
+    ui.petAnim = 'happy';
+    renderAll();
+    burstHeartsById('petStage', 6);
+    resetPetAnim(900);
+    if (res.code === 'exists') {
+      toast('已经同步到你们一起养的小宠物啦', 3200);
+      petPull().then(function () { if (ui.tab === 'pet' && !ui.modal) renderAll(); });
+    } else if (editing) {
+      toast('已经换成 ' + (state.pet.name || name) + '，积分和物品都在', 3200);
+    } else {
+      toast((state.pet.name || name) + ' 跟你回家啦，先摸摸它的头吧', 3400);
+    }
+  }
+
+  function shopFail(res, item) {
+    if (res.code === 'not_enough') {
+      var need = res.need != null ? res.need : Math.max(0, (item ? item.price : 0) - state.pet.points);
+      toast('积分还差 ' + Math.max(0, need) + '，去存一段甜蜜回忆赚积分吧', 3400);
+    } else if (res.code === 'offline') {
+      toast('云端暂时连不上，已先记在本机，稍后自动同步', 3200);
+    } else {
+      toast(petErrText(res.code), 3000);
+    }
+  }
+
+  function handleShopItem(id) {
+    if (!PET) return;
+    var item = PET.byId(id);
+    if (!item) return;
+    if (!state.pet.species) { toast('先领养一只小宠物吧'); return; }
+    if (item.kind === 'food') {
+      var fr = petCommit({ t: 'feed', itemId: id });
+      if (!fr.ok) { shopFail(fr, item); return; }
+      ui.petAnim = 'happy';
+      renderAll();
+      sayPet(PET.speech('feed', state.pet), 3400);
+      burstHeartsById('petStage', 5);
+      resetPetAnim(900);
+      toast(item.name + ' 已喂给它，亲密度 +' + fr.gain + '，积分 -' + item.price, 2800);
+      return;
+    }
+    var owned = state.pet.owned.indexOf(id) >= 0;
+    if (!owned) {
+      var br = petCommit({ t: 'buy', itemId: id });
+      if (!br.ok) { shopFail(br, item); return; }
+      petCommit({ t: 'equip', itemId: id });
+      ui.petAnim = 'happy';
+      renderAll();
+      if (item.slot === 'toy' || item.slot === 'decor') sayPet('哇！' + item.name + '，我好喜欢！', 3600);
+      else sayPet('新' + (PET.SLOT_LABEL[item.slot] || '衣服') + '！好看吗？', 3600);
+      burstHeartsById('petStage', 6);
+      resetPetAnim(900);
+      toast('兑换成功！' + item.name + ' 已为它换上，积分 -' + item.price + '，剩余 ' + state.pet.points, 3200);
+      return;
+    }
+    var isOn = !!(item.slot && state.pet.equipped[item.slot] === id);
+    var op = isOn ? { t: 'unequip', slot: item.slot } : { t: 'equip', itemId: id };
+    var res = petCommit(op);
+    if (!res.ok) { toast(petErrText(res.code), 2800); return; }
+    renderAll();
+    if (isOn) sayPet('不穿这个啦？那换一件吧～', 3000);
+    else sayPet('喜欢' + item.name + '！谢谢你～', 3200);
+  }
+
+  function petTouch() {
+    if (!PET || !state.pet.species) return;
+    var res = petCommit({ t: 'play', day: PET.todayStr() });
+    if (res.ok) {
+      ui.petAnim = 'happy';
+      renderAll();
+      sayPet(PET.speech('pet', state.pet), 3200);
+      burstHeartsById('petStage', 5);
+      resetPetAnim(900);
+      if (res.left === 0) toast('今天已经摸够 6 次啦，明天再来～', 2800);
+    } else if (res.code === 'limit') {
+      sayPet('今天已经被你摸够啦，明天再来～', 3000);
+      toast('今天的摸摸次数用完了，明天再来～', 2600);
+    }
+  }
+
+  function openRenameModal() {
+    ui.renameDraft = state.pet.name || '';
+    openModal(
+      '<div class="modal" role="dialog" aria-modal="true" aria-labelledby="renameTitle">' +
+      '<h2 class="modal-title" id="renameTitle">给小家伙改个名字</h2>' +
+      '<input id="petNameInput" class="field-input" data-rename-field="name" maxlength="8" placeholder="' + (PET ? PET.SPECIES_META[state.pet.species].defaultName : '') + '" value="' + esc(ui.renameDraft) + '" aria-label="宠物新名字" />' +
+      '<button type="button" class="btn btn-primary" data-action="rename-confirm">就叫这个名字</button>' +
+      '<button type="button" class="btn btn-secondary" data-action="modal-close">取消</button>' +
+      '</div>'
+    );
+    var el = document.getElementById('petNameInput');
+    if (el) { try { el.focus(); el.select(); } catch (_) {} }
+  }
+
+  function confirmRename() {
+    if (!PET) return;
+    var name = PET.normalizeName(ui.renameDraft);
+    if (!name) { toast('先写一个名字吧'); return; }
+    var res = petCommit({ t: 'rename', name: name });
+    if (!res.ok) { toast(petErrText(res.code), 2800); return; }
+    closeModal();
+    renderAll();
+    sayPet('我叫 ' + name + ' 啦，记住哦！', 3400);
+    toast('改名成功，对方那边也会同步', 2600);
   }
 
   /* ---------- 事件委托 ---------- */
@@ -1616,6 +2429,79 @@
       case 'bind-open': openBindModal(); break;
       case 'upload-chat': openEditModal('', 'chat'); break;
       case 'upload-photo': openEditModal('', 'photo'); break;
+      case 'go-pet':
+        ui.tab = 'pet';
+        ui.adoptEditing = false;
+        renderAll();
+        break;
+      case 'go-memories':
+        ui.tab = 'memories';
+        renderAll();
+        break;
+      case 'shop-tab':
+        ui.shopTab = target.getAttribute('data-tab') === 'prop' ? 'prop' : 'cloth';
+        renderAll();
+        break;
+      case 'shop-jump': {
+        ui.shopTab = target.getAttribute('data-tab') === 'cloth' ? 'cloth' : 'prop';
+        renderAll();
+        var shopCard = document.getElementById('shopCard');
+        if (shopCard && shopCard.scrollIntoView) {
+          try { shopCard.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (_) { shopCard.scrollIntoView(); }
+        }
+        break;
+      }
+      case 'shop-item': handleShopItem(target.getAttribute('data-id')); break;
+      case 'pet-touch': petTouch(); break;
+      case 'pet-rename': openRenameModal(); break;
+      case 'rename-confirm': confirmRename(); break;
+      case 'pet-readopt':
+        ui.adoptEditing = true;
+        ui.adopt = {
+          species: state.pet.species || 'dog',
+          palette: state.pet.palette || 0,
+          name: state.pet.name || ''
+        };
+        ui.tab = 'pet';
+        renderAll();
+        break;
+      case 'pet-readopt-cancel':
+        ui.adoptEditing = false;
+        ui.adopt = null;
+        renderAll();
+        break;
+      case 'adopt-species':
+        if (!ui.adopt) ui.adopt = { species: 'dog', palette: 0, name: '' };
+        ui.adopt.species = target.getAttribute('data-species') === 'cat' ? 'cat' : 'dog';
+        if (!PET.paletteList(ui.adopt.species)[ui.adopt.palette]) ui.adopt.palette = 0;
+        renderAll();
+        break;
+      case 'adopt-palette':
+        if (!ui.adopt) ui.adopt = { species: 'dog', palette: 0, name: '' };
+        ui.adopt.palette = Number(target.getAttribute('data-palette')) || 0;
+        renderAll();
+        break;
+      case 'adopt-confirm': confirmAdopt(); break;
+      case 'score-memory': {
+        var scoreId = target.getAttribute('data-id');
+        closeModal();
+        var scoreMem = state.memories.find(function (m) { return m.id === scoreId; });
+        if (scoreMem) {
+          renderAll();
+          scoreMemory(scoreMem);
+        }
+        break;
+      }
+      case 'sweet-close':
+        ui.sweet = null;
+        closeModal();
+        renderAll();
+        break;
+      case 'sweet-skip':
+        ui.sweet = null;
+        closeModal();
+        renderAll();
+        break;
       case 'memory-detail': {
         var id = target.getAttribute('data-id');
         var m = state.memories.find(function (x) { return x.id === id; });
@@ -1781,6 +2667,10 @@
       ui.edit[el.getAttribute('data-edit-field')] = el.value;
     } else if (el.hasAttribute('data-bind-field') && ui.bindDraft) {
       ui.bindDraft[el.getAttribute('data-bind-field')] = el.value;
+    } else if (el.hasAttribute('data-adopt-field') && ui.adopt) {
+      ui.adopt.name = el.value;
+    } else if (el.hasAttribute('data-rename-field')) {
+      ui.renameDraft = el.value;
     }
   });
 
@@ -1807,9 +2697,9 @@
   });
 
   document.addEventListener('visibilitychange', function () {
-    if (document.visibilityState === 'visible' && cloud) livePull();
+    if (document.visibilityState === 'visible' && cloud) { livePull(); petPull(); }
   });
-  window.addEventListener('focus', function () { if (cloud) livePull(); });
+  window.addEventListener('focus', function () { if (cloud) { livePull(); petPull(); } });
 
   renderAll();
   initCloud();
