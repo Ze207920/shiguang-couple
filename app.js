@@ -1,13 +1,22 @@
-/* 拾光 · 网页应用前端逻辑（静态共享版）
+/* 拾光 · 网页应用前端逻辑（云端实时同步版）
  * 合规边界：不读取、不监听任何聊天记录；仅在用户主动提交文字后做本地规则语气识别；
- * 数据保存在当前浏览器 localStorage；情侣双人通过「绑定对象码 + 共享备份包合并」同步，
- * 未接入服务端账号、实时云同步或大模型密钥。
+ * 两人输入同一个「绑定对象码」后，今日状态与共同回忆通过云端实时同步，任一方变更会自动刷新；
+ * 已移除共享包导入/导出；未接入账号登录、大模型密钥与消息推送。
  */
 (function () {
   'use strict';
 
   var STORAGE_KEY = 'shiguang_web_v1';
   var DAY = 24 * 60 * 60 * 1000;
+  var POLL_MS = 4000;
+
+  // 仅含可公开的客户端配置，服务端按 Origin 校验
+  var CLOUD_CONFIG = {
+    endpoint: 'https://shiguang-couple-96398.app.workbuddy.host',
+    oauthRelayBaseUrl: 'https://www.workbuddy.cn/v2/as/genie-baas/oauth',
+    publishableKey: 'wbpk_FLZgqxuqWCJ3wNzVDKbgA8_M5fJgURrkueC4e7dqxDWtjdmRQREV8An'
+  };
+  var cloud = null;
 
   var ICONS = {
     sun: '<svg class="icon-inline" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="10" cy="10" r="3.4"/><path d="M10 1.8v2M10 16.2v2M1.8 10h2M16.2 10h2M4.2 4.2l1.4 1.4M14.4 14.4l1.4 1.4M15.8 4.2l-1.4 1.4M5.6 14.4l-1.4 1.4"/></svg>',
@@ -20,8 +29,7 @@
     chat: '<svg class="icon-inline" viewBox="0 0 22 22" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M3.5 5.5A2.5 2.5 0 0 1 6 3h10a2.5 2.5 0 0 1 2.5 2.5v8A2.5 2.5 0 0 1 16 16H9l-4 3v-3H6a2.5 2.5 0 0 1-2.5-2.5v-8z"/><path d="M7.5 8h7M7.5 11h4.5" stroke-linecap="round"/></svg>',
     photo: '<svg class="icon-inline" viewBox="0 0 22 22" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><rect x="2.5" y="4" width="17" height="14" rx="2.5"/><circle cx="8" cy="9" r="1.6"/><path d="M3 16l5-5 3.5 3.5L14 12l5 4"/></svg>',
     people: '<svg class="icon-inline" viewBox="0 0 44 44" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="17" cy="18" r="5"/><path d="M8 32c1-5 4-7 9-7s8 2 9 7" stroke-linecap="round"/><circle cx="29" cy="19" r="4.2"/><path d="M23 31c.6-4 3-6 6-6 3.4 0 5.8 2 6.4 6" stroke-linecap="round"/></svg>',
-    chevron: '<svg class="icon-inline" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5l4.5 4.5L6 12.5"/></svg>',
-    download: '<svg class="icon-inline" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3v10m0 0l-3.5-3.5M10 13l3.5-3.5M3.5 16.5h13"/></svg>'
+    chevron: '<svg class="icon-inline" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5l4.5 4.5L6 12.5"/></svg>'
   };
 
   var TABS = [
@@ -131,8 +139,14 @@
       calmDraft: '',
       lastAnalysis: null,
       remindCursor: 0,
-      inviteCode: '',
-      lastSyncAt: ''
+      live: freshLive()
+    };
+  }
+
+  function freshLive() {
+    return {
+      code: '', token: '', slot: '', rev: 0, itemsRev: 0, day: '',
+      cloudIds: [], partnerJoined: false, connected: false, lastPullAt: 0, error: ''
     };
   }
 
@@ -170,8 +184,13 @@
       parsed.calmDraft = typeof parsed.calmDraft === 'string' ? parsed.calmDraft : '';
       parsed.lastAnalysis = null;
       parsed.remindCursor = parsed.remindCursor || 0;
-      parsed.inviteCode = parsed.inviteCode || '';
-      parsed.lastSyncAt = parsed.lastSyncAt || '';
+      // 清理旧共享包相关字段
+      delete parsed.inviteCode;
+      delete parsed.lastSyncAt;
+      delete parsed.syncPack;
+      parsed.live = Object.assign(freshLive(),
+        parsed.live && typeof parsed.live === 'object' ? parsed.live : {});
+      if (!Array.isArray(parsed.live.cloudIds)) parsed.live.cloudIds = [];
       parsed.profile.paired = !!parsed.profile.paired;
       // 兼容旧版字段 pairCode
       parsed.profile.bindCode = parsed.profile.bindCode || parsed.profile.pairCode || '';
@@ -202,11 +221,10 @@
         todayStatus: state.todayStatus,
         calmDraft: state.calmDraft,
         remindCursor: state.remindCursor,
-        inviteCode: state.inviteCode,
-        lastSyncAt: state.lastSyncAt
+        live: state.live
       }));
     } catch (err) {
-      toast('本机存储空间不足，请减少照片或导出备份后清理');
+      toast('本机存储空间不足，请减少照片后重试');
     }
   }
 
@@ -217,6 +235,254 @@
     el.classList.add('show');
     clearTimeout(toastTimer);
     toastTimer = setTimeout(function () { el.classList.remove('show'); }, duration || 2600);
+  }
+
+  /* ---------- 云端实时同步 ---------- */
+  var liveTimer = null;
+  var pulling = false;
+  var pendingWrites = {};
+
+  function cloudReady() {
+    return !!(cloud && cloud.database && typeof cloud.database.rpc === 'function');
+  }
+
+  function makeToken() {
+    var arr = new Uint8Array(16);
+    if (window.crypto && window.crypto.getRandomValues) window.crypto.getRandomValues(arr);
+    else for (var i = 0; i < 16; i += 1) arr[i] = Math.floor(Math.random() * 256);
+    return Array.prototype.map.call(arr, function (b) { return ('0' + b.toString(16)).slice(-2); }).join('');
+  }
+
+  function liveRpc(fn, params) {
+    if (!cloudReady()) return Promise.resolve({ ok: false, reason: 'offline' });
+    return cloud.database.rpc(fn, params).then(function (res) {
+      var d = res && res.data;
+      if (res && res.error) return { ok: false, reason: res.error.message || 'cloud_error' };
+      return d && typeof d === 'object' ? d : { ok: false, reason: 'empty' };
+    }).catch(function () {
+      return { ok: false, reason: 'offline' };
+    });
+  }
+
+  function liveCall(action, extra) {
+    var params = Object.assign({
+      p_action: action,
+      p_code: state.live.code || state.profile.bindCode || '',
+      p_token: state.live.token || makeToken()
+    }, extra || {});
+    return liveRpc('live_sync', params).then(function (res) {
+      if (res.ok) {
+        state.live.token = params.p_token;
+        state.live.connected = true;
+        state.live.error = '';
+        state.live.lastPullAt = Date.now();
+        if (typeof res.slot === 'string') state.live.slot = res.slot;
+        if (typeof res.rev === 'number') state.live.rev = res.rev;
+        if (typeof res.items_rev === 'number') state.live.itemsRev = res.items_rev;
+        if (res.day) state.live.day = res.day;
+        if (typeof res.partner_joined === 'boolean') state.live.partnerJoined = res.partner_joined;
+      } else if (res.reason !== 'not_found') {
+        state.live.connected = false;
+        state.live.error = res.reason;
+      }
+      return res;
+    });
+  }
+
+  function applyPartnerMood(res) {
+    var today = currentToday();
+    var day = res.day || today.date;
+    if (today.date !== day) {
+      state.todayStatus = freshTodayStatus(state.mood);
+      state.todayStatus.date = day;
+    }
+    var mood = typeof res.partner_mood === 'number' ? res.partner_mood : null;
+    if (mood !== null && !MOODS[mood]) mood = null;
+    var changed = state.todayStatus.partner !== mood;
+    state.todayStatus.partner = mood;
+    state.todayStatus.partnerAt = mood !== null ? (Date.parse(res.partner_at) || Date.now()) : 0;
+    return changed;
+  }
+
+  function liveSetMood() {
+    if (!state.live.connected || !state.live.code || !state.live.token) return Promise.resolve();
+    return liveCall('set', {
+      p_mood: state.mood,
+      p_name: (state.profile.name || '我').slice(0, 20)
+    }).then(function (res) {
+      if (res.ok) {
+        applyPartnerMood(res);
+        saveState();
+        updateTodayPairCard();
+      } else if (res.reason === 'unauthorized' || res.reason === 'not_found') {
+        liveJoin(state.profile.bindCode || state.live.code);
+      }
+      return res;
+    });
+  }
+
+  function liveItemWrite(action, item) {
+    if (!state.live.connected || !state.live.code || !state.live.token) {
+      return Promise.resolve({ ok: false, reason: 'offline' });
+    }
+    var id = item ? String(item.id) : '_';
+    pendingWrites[id] = true;
+    return liveRpc('live_item_write', {
+      p_action: action,
+      p_code: state.live.code,
+      p_token: state.live.token,
+      p_id: /^[A-Za-z0-9_-]{1,64}$/.test(id) ? id : '_',
+      p_payload: item || null
+    }).then(function (res) {
+      if (res.ok) {
+        if (typeof res.items_rev === 'number') state.live.itemsRev = res.items_rev;
+        if (item && action === 'upsert') {
+          if (state.live.cloudIds.indexOf(item.id) < 0) state.live.cloudIds.push(item.id);
+        } else if (item && action === 'delete') {
+          state.live.cloudIds = state.live.cloudIds.filter(function (x) { return x !== item.id; });
+        }
+        saveState();
+      } else if (res.reason === 'unauthorized') {
+        liveJoin(state.profile.bindCode || state.live.code);
+      }
+      return res;
+    }).finally(function () {
+      delete pendingWrites[id];
+    });
+  }
+
+  function mergeCloudItems(items) {
+    if (!Array.isArray(items)) return false;
+    var changed = false;
+    var index = {};
+    state.memories.forEach(function (m, i) { index[m.id] = i; });
+    var incomingIds = {};
+    items.forEach(function (m) {
+      if (!m || typeof m !== 'object' || typeof m.id !== 'string') return;
+      var safe = {
+        id: m.id,
+        title: String(m.title || '一段共同回忆').slice(0, 30),
+        date: String(m.date || '').slice(0, 16),
+        chatLines: Array.isArray(m.chatLines)
+          ? m.chatLines.filter(function (s) { return typeof s === 'string'; }).slice(0, 20)
+          : [],
+        photos: safePhotos(m.photos),
+        author: String(m.author || '对方').slice(0, 16),
+        createdAt: Number(m.createdAt) || Date.now()
+      };
+      incomingIds[safe.id] = true;
+      if (index[safe.id] === undefined) {
+        index[safe.id] = state.memories.length;
+        state.memories.push(safe);
+        changed = true;
+      } else {
+        var old = state.memories[index[safe.id]];
+        if ((safe.createdAt || 0) > (old.createdAt || 0)) {
+          state.memories[index[safe.id]] = safe;
+          changed = true;
+        }
+      }
+    });
+    var removed = state.live.cloudIds.filter(function (id) {
+      return !incomingIds[id] && !pendingWrites[id] && index[id] !== undefined;
+    });
+    if (removed.length) {
+      state.memories = state.memories.filter(function (m) { return removed.indexOf(m.id) < 0; });
+      changed = true;
+    }
+    state.live.cloudIds = Object.keys(incomingIds);
+    return changed;
+  }
+
+  function livePull() {
+    if (pulling || !state.live.connected || !state.live.code || !state.live.token) return Promise.resolve();
+    pulling = true;
+    var prevItemsRev = state.live.itemsRev;
+    return liveCall('pull').then(function (res) {
+      if (!res.ok) { pulling = false; return res; }
+      var moodChanged = applyPartnerMood(res);
+      var needItems = prevItemsRev === 0 ||
+        (typeof res.items_rev === 'number' && res.items_rev !== prevItemsRev);
+      var p = needItems
+        ? liveRpc('live_items_pull', { p_code: state.live.code, p_token: state.live.token })
+        : Promise.resolve(null);
+      return p.then(function (itemsRes) {
+        var itemsChanged = false;
+        if (itemsRes && itemsRes.ok) {
+          itemsChanged = mergeCloudItems(itemsRes.items);
+          if (typeof itemsRes.items_rev === 'number') state.live.itemsRev = itemsRes.items_rev;
+        }
+        state.live.lastPullAt = Date.now();
+        if (moodChanged || itemsChanged) {
+          saveState();
+          updateTodayPairCard();
+          if (itemsChanged && ui.tab !== 'calm') renderAll();
+        } else {
+          saveState();
+          updateLiveBadge();
+        }
+        pulling = false;
+        return res;
+      });
+    }).catch(function () { pulling = false; });
+  }
+
+  function liveJoin(code) {
+    if (!cloudReady()) return Promise.resolve({ ok: false, reason: 'offline' });
+    if (state.live.code !== code) {
+      state.live = freshLive();
+      state.live.code = code;
+      state.live.token = makeToken();
+    } else {
+      state.live.token = state.live.token || makeToken();
+    }
+    return liveCall('join').then(function (res) {
+      if (!res.ok) { saveState(); return res; }
+      applyPartnerMood(res);
+      var uploads = state.memories.filter(function (m) {
+        return /^[A-Za-z0-9_-]{1,64}$/.test(m.id);
+      }).map(function (m) { return liveItemWrite('upsert', m); });
+      return Promise.all(uploads).then(function () {
+        state.live.itemsRev = 0;
+        return livePull();
+      }).then(function () {
+        saveState();
+        renderAll();
+        return res;
+      });
+    });
+  }
+
+  function liveLeave() {
+    if (state.live.connected && state.live.code && state.live.token) {
+      liveCall('leave');
+    }
+    state.live = freshLive();
+    if (state.todayStatus) {
+      state.todayStatus.partner = null;
+      state.todayStatus.partnerAt = 0;
+    }
+  }
+
+  function startLivePolling() {
+    if (liveTimer) return;
+    liveTimer = setInterval(function () {
+      if (document.visibilityState === 'visible') livePull();
+    }, POLL_MS);
+  }
+
+  function initCloud() {
+    if (cloud) return;
+    try {
+      if (window.WorkBuddyCloud && window.WorkBuddyCloud.createWorkBuddyCloud) {
+        cloud = window.WorkBuddyCloud.createWorkBuddyCloud(CLOUD_CONFIG);
+        startLivePolling();
+        updateLiveBadge();
+        if (state.profile.paired && state.profile.bindCode) {
+          liveJoin(state.profile.bindCode);
+        }
+      }
+    } catch (err) { cloud = null; }
   }
 
   function isDesktop() {
@@ -283,24 +549,49 @@
   }
 
   /* ---------- 渲染：今天双方状态 ---------- */
+  function liveBadgeHtml() {
+    if (!cloudReady()) return '<span class="live-indicator is-offline"><i class="live-dot"></i>离线模式</span>';
+    if (!state.profile.paired || !state.profile.bindCode) return '<span class="live-indicator is-wait"><i class="live-dot"></i>待绑定</span>';
+    if (!state.live.connected) return '<span class="live-indicator is-wait"><i class="live-dot"></i>连接中…</span>';
+    if (!state.live.partnerJoined) return '<span class="live-indicator is-wait"><i class="live-dot"></i>等待对方加入</span>';
+    return '<span class="live-indicator is-live"><i class="live-dot"></i>实时同步中</span>';
+  }
+
+  function updateTodayPairCard() {
+    var old = document.querySelector('.today-pair-card');
+    if (!old || !old.parentNode) return;
+    var wrap = document.createElement('div');
+    wrap.innerHTML = renderTodayPair();
+    old.parentNode.replaceChild(wrap.firstChild, old);
+  }
+
+  function updateLiveBadge() {
+    var el = document.querySelector('.today-pair-card .live-indicator');
+    if (!el) { updateTodayPairCard(); return; }
+    var wrap = document.createElement('div');
+    wrap.innerHTML = liveBadgeHtml();
+    el.parentNode.replaceChild(wrap.firstChild, el);
+  }
+
   function renderTodayPair() {
     var today = currentToday();
     var p = state.profile;
     var partnerMood = (typeof today.partner === 'number' && MOODS[today.partner]) ? today.partner : null;
     var mineLabel = MOODS[state.mood] ? MOODS[state.mood].label : '还好';
     var partnerNote = partnerMood !== null
-      ? (today.partnerAt ? '来自 ' + esc(formatDate(new Date(today.partnerAt))) + ' 的共享包' : '已同步')
+      ? (today.partnerAt ? '自动更新于 ' + new Date(today.partnerAt).toTimeString().slice(0, 5) : '已自动同步')
       : '';
 
     return '<div class="card today-pair-card">' +
       '<div class="row-between" style="margin-bottom:12px"><div class="rel-name">今天的状态 · 双方可见</div>' +
-      '<span class="tag-pill">' + esc(String(today.date).slice(5)) + '</span></div>' +
+      '<div class="row" style="gap:8px"><span class="tag-pill">' + esc(String(today.date).slice(5)) + '</span>' +
+      liveBadgeHtml() + '</div></div>' +
       '<div class="today-pair">' +
       '<div class="pair-side">' +
       '<div class="pair-who">我 · ' + esc(p.name || '我') + '</div>' +
       moodFaceSvg(state.mood, 28) +
       '<div class="pair-mood">' + esc(mineLabel) + '</div>' +
-      '<div class="hint">本机已更新</div>' +
+      '<div class="hint">已自动同步给对方</div>' +
       '</div>' +
       '<div class="pair-side is-partner">' +
       '<div class="pair-who">' + esc(p.partnerName || '对方') + '</div>' +
@@ -308,11 +599,14 @@
         ? moodFaceSvg(partnerMood, 28) +
           '<div class="pair-mood">' + esc(MOODS[partnerMood].label) + '</div>' +
           '<div class="hint">' + partnerNote + '</div>'
-        : '<div class="pair-wait">还没收到对方今天的状态<br>导入对方的共享包后即可看到</div>') +
+        : '<div class="pair-wait">' +
+          (state.live.partnerJoined
+            ? '对方还没更新今天的心情<br>一更新这里就会自动刷新'
+            : '把绑定对象码发给对方<br>双方填同一个码即自动同步') + '</div>') +
       '</div>' +
       '</div>' +
-      '<div class="pair-note"><span class="hint">通过共享包互相同步（非实时），不会覆盖各自的心情</span>' +
-      '<button type="button" class="btn btn-secondary btn-sm" data-action="pack-copy">发状态给对方</button></div>' +
+      '<div class="pair-note"><span class="hint">双方改动都会自动同步，不需要手动操作</span>' +
+      '<button type="button" class="btn btn-secondary btn-sm" data-action="live-sync-now">立即同步</button></div>' +
       '</div>';
   }
 
@@ -346,7 +640,7 @@
           moodFaceSvg(i, 32) +
           '<span>' + m.label + '</span></button>';
       }).join('') +
-      '</div><div class="hint">选好后发给对方，对方导入共享包就能看到你今天的状态</div></div>' +
+      '</div><div class="hint">选好后自动同步给对方，无需手动发送</div></div>' +
 
       renderTodayPair() +
 
@@ -398,8 +692,10 @@
       '<span class="avatar-circle">' + ICONS.heart + '</span>' +
       '<span class="grow"><span class="rel-name">' + (p.paired ? '已绑定对象 · ' + esc(p.partnerName) : '绑定亲密对象') + '</span>' +
       '<div class="hint">' + (p.paired
-        ? (state.lastSyncAt ? '最近同步：' + esc(state.lastSyncAt) : '通过「导出共享包 → 对方导入合并」交换回忆')
-        : '两人使用同一个绑定对象码，再交换共享备份包即可共享回忆') + '</div></span>' +
+        ? (state.live.connected
+          ? (state.live.partnerJoined ? '实时同步中 · 双方新增的回忆会自动出现' : '已连接云端，等对方用同一个绑定对象码加入')
+          : '云端连接中，稍后自动同步')
+        : '两人使用同一个绑定对象码，回忆会自动实时同步') + '</div></span>' +
       '<span class="chevron">' + ICONS.chevron + '</span></div>' +
 
       '<div class="upload-row">' +
@@ -468,32 +764,30 @@
       '<div class="card row"><span class="avatar-circle">' + ICONS.user + '</span>' +
       '<span class="grow"><span class="rel-name">' + esc(state.profile.name || '我') +
       (state.profile.bindCode ? ' <span class="tag-pill" style="margin-left:8px">' + esc(state.profile.bindCode) + '</span>' : '') + '</span>' +
-      '<div class="hint">绑定对象 · 数据仅保存在本机浏览器</div></span></div>' +
+      '<div class="hint">' + (state.live.connected
+        ? (state.live.partnerJoined ? '绑定对象 · 实时同步中' : '绑定对象 · 等待对方加入')
+        : '绑定对象 · 同步连接中') + '</div></span>' + liveBadgeHtml() + '</div>' +
       '<div class="card menu-card">' +
       '<button type="button" class="menu-item" data-action="bind-open"><span>绑定对象码设置</span><span class="chevron">' + ICONS.chevron + '</span></button>' +
       (state.profile.paired || state.profile.bound
         ? '<button type="button" class="menu-item danger" data-action="bind-unbind"><span>取消绑定</span><span class="chevron">' + ICONS.chevron + '</span></button>'
         : '') +
-      '<button type="button" class="menu-item" data-action="pack-copy"><span>复制共享包内容（含今天的状态）</span><span class="chevron">' + ICONS.chevron + '</span></button>' +
-      '<button type="button" class="menu-item" data-action="pack-paste"><span>粘贴对方的共享包内容（同步状态与回忆）</span><span class="chevron">' + ICONS.chevron + '</span></button>' +
-      '<button type="button" class="menu-item" data-action="data-export"><span>导出共享备份包（下载 JSON 文件）</span><span class="chevron">' + ICONS.download + '</span></button>' +
-      '<button type="button" class="menu-item" data-action="sync-import"><span>导入对方的共享包文件</span><span class="chevron">' + ICONS.chevron + '</span></button>' +
+      '<button type="button" class="menu-item" data-action="live-sync-now"><span>立即同步最新状态</span><span class="chevron">' + ICONS.chevron + '</span></button>' +
       '<button type="button" class="menu-item" data-action="data-clear"><span>清空所有回忆</span><span class="chevron">' + ICONS.chevron + '</span></button>' +
       '<button type="button" class="menu-item danger" data-action="data-reset"><span>恢复演示数据</span><span class="chevron">' + ICONS.chevron + '</span></button>' +
-      '</div><input id="syncImportInput" type="file" accept=".json,.txt,application/json,text/plain" hidden />' +
-      '<div class="card card-flat stack"><div class="rel-name">怎么发给对方？</div>' +
-      '<div class="sub-text">方式一（推荐，不用找文件）：点「复制共享包内容」，把整段文字粘贴到微信发给对方；对方点「粘贴对方的共享包内容」即可合并回忆，并在「今天」页看到双方的心情状态，不会覆盖各自的心情。</div>' +
-      '<div class="sub-text">方式二（文件）：点「导出共享备份包」，文件会下载到浏览器「下载」文件夹（如 拾光-共享包-XXXXXX-20261225.json），把文件发给对方，对方点「导入对方的共享包文件」选择它合并；若微信拦截 .json，可改名为 .txt 再发。</div>' +
-      '<div class="sub-text">如果在内置预览或手机浏览器里找不到下载文件，请直接用方式一。</div></div>' +
+      '</div>' +
+      '<div class="card card-flat stack"><div class="rel-name">怎么和对方同步？</div>' +
+      '<div class="sub-text">两人输入同一个 6 位绑定对象码即完成绑定。之后任一方更新今天的心情、存入或修改回忆，另一方都会自动刷新。</div>' +
+      '<div class="sub-text">实时同步需要通过 WorkBuddy 线上链接打开；若在 GitHub Pages 等其他域名打开，云端会拒绝访问，页面会提示离线。</div></div>' +
       '<div class="card card-flat stack"><div class="rel-name">我们的原则</div>' +
       '<div class="sub-text">· 不监听、不读取任何微信聊天记录</div>' +
       '<div class="sub-text">· 只分析你在网页内主动输入的文字</div>' +
-      '<div class="sub-text">· 你存入的回忆可随时删除，数据只在本机</div>' +
+      '<div class="sub-text">· 双方共同维护同一份回忆，删除也会同步</div>' +
       '<div class="sub-text">· 取消绑定只解除对象关系，已存入的回忆会保留</div>' +
-      '<div class="sub-text">· 共享备份包含全部照片与文字，请只发给信任的人</div></div>' +
+      '<div class="sub-text">· 绑定对象码请只发给信任的人</div></div>' +
       '<div class="card" style="border:1px solid var(--line);box-shadow:none">' +
       '<div class="rel-name" style="margin-bottom:6px">关于此网页版</div>' +
-      '<div class="hint" style="line-height:1.8">当前为静态共享版：两人使用同一绑定对象码后，通过「导出共享备份包 → 对方导入合并」交换回忆，暂不支持实时云同步；语气识别使用本地关键词规则，未接入大模型、账号登录与消息推送。</div></div>' +
+      '<div class="hint" style="line-height:1.8">当前为云端实时同步版：两人使用同一绑定对象码后，今日状态与共同回忆自动同步；语气识别使用本地关键词规则，未接入大模型、账号登录与消息推送。</div></div>' +
       '</div>';
   }
 
@@ -613,7 +907,7 @@
     if (!d) return;
     var days = p.bound ? daysBetween(p.anniversary) : 0;
     var body =
-      '<div class="hint" style="line-height:1.7">两人输入同一个 6 位绑定对象码即完成绑定；当前为静态网页版，回忆通过「导出共享备份包 → 对方导入合并」同步，暂不支持实时云同步。</div>' +
+      '<div class="hint" style="line-height:1.7">两人输入同一个 6 位绑定对象码即完成绑定；今日状态与共同回忆会自动实时同步。</div>' +
       (p.paired
         ? '<div class="card card-flat" style="box-shadow:none"><div class="rel-name">绑定对象码 ' + esc(p.bindCode) + '</div>' +
           '<div class="sub-text">与 ' + esc(p.partnerName) + ' 在一起的第 ' + days + ' 天 · 可随时取消绑定</div></div>'
@@ -705,45 +999,12 @@
     saveState();
     closeModal();
     renderAll();
-    toast('已存好');
-  }
-
-  function buildPack() {
-    return {
-      app: '拾光',
-      version: 2,
-      bindCode: state.profile.bindCode || '',
-      pairCode: state.profile.bindCode || '', // 兼容旧版共享包
-      exportedAt: new Date().toISOString(),
-      profile: {
-        name: state.profile.name,
-        partnerName: state.profile.partnerName,
-        anniversary: state.profile.anniversary
-      },
-      memories: state.memories,
-      today: {
-        date: currentToday().date,
-        mood: state.mood,
-        updatedAt: currentToday().mineAt
+    toast('已存好，正在同步给对方');
+    liveItemWrite('upsert', item).then(function (res) {
+      if (res && res.ok === false && res.reason !== 'offline') {
+        toast('已存到本机，云端同步暂时失败，稍后重试');
       }
-    };
-  }
-
-  function exportData() {
-    var blob = new Blob([JSON.stringify(buildPack(), null, 2)],
-      { type: 'application/json;charset=utf-8' });
-    var url = URL.createObjectURL(blob);
-    var a = document.createElement('a');
-    a.href = url;
-    var fileName = '拾光-共享包-' + (state.profile.bindCode || '未绑定') + '-' +
-      formatDate(new Date()).replace(/\./g, '') + '.json';
-    a.download = fileName;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    // 延迟释放，避免浏览器尚未写完文件就撤销链接导致下载被取消
-    setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
-    toast('已导出「' + fileName + '」，请到浏览器「下载」文件夹查找；找不到可用「复制共享包内容」', 5000);
+    });
   }
 
   function safePhotos(list) {
@@ -755,102 +1016,6 @@
         /^https:\/\//i.test(src)
       );
     }).slice(0, 9);
-  }
-
-  function mergePack(data) {
-      if (!data || !Array.isArray(data.memories)) { toast('共享包里没有回忆数据'); return; }
-
-      var added = 0;
-      var updated = 0;
-      var incoming = data.memories.filter(function (m) { return m && typeof m === 'object'; }).map(function (m) {
-        return {
-          id: typeof m.id === 'string' && m.id ? m.id : uid(),
-          title: String(m.title || '一段共同回忆').slice(0, 30),
-          date: String(m.date || '').slice(0, 16),
-          chatLines: Array.isArray(m.chatLines)
-            ? m.chatLines.filter(function (s) { return typeof s === 'string'; }).map(function (s) { return s.slice(0, 300); }).slice(0, 20)
-            : [],
-          photos: safePhotos(m.photos),
-          author: String(m.author || data.profile && data.profile.name || '对方').slice(0, 16),
-          createdAt: Number(m.createdAt) || Date.now()
-        };
-      });
-
-      var index = {};
-      state.memories.forEach(function (m, i) { index[m.id] = i; });
-      incoming.forEach(function (m) {
-        if (index[m.id] === undefined) {
-          index[m.id] = state.memories.length;
-          state.memories.push(m);
-          added += 1;
-        } else {
-          var old = state.memories[index[m.id]];
-          if ((m.createdAt || 0) > (old.createdAt || 0)) {
-            state.memories[index[m.id]] = m;
-            updated += 1;
-          }
-        }
-      });
-
-      var moodSynced = false;
-      var today = data.today;
-      if (today && today.date === inputDate(new Date()) &&
-          typeof today.mood === 'number' && today.mood >= 0 && today.mood < MOODS.length) {
-        var current = currentToday();
-        current.partner = today.mood;
-        current.partnerAt = Number(today.updatedAt) || Date.now();
-        moodSynced = true;
-      }
-
-      state.lastSyncAt = formatDate(new Date());
-      var incomingCode = String(data.bindCode || data.pairCode || '').slice(0, 6);
-      if (incomingCode && !state.profile.bindCode) state.profile.bindCode = incomingCode;
-      saveState();
-      closeModal();
-      renderAll();
-      var mismatch = incomingCode && state.profile.bindCode && incomingCode !== state.profile.bindCode;
-      toast('合并完成：新增 ' + added + ' 条' + (updated ? '，更新 ' + updated + ' 条' : '') +
-        (moodSynced ? '，已同步对方今天的状态' : '') +
-        (mismatch ? '（绑定对象码不一致，请核对）' : ''), moodSynced || added || updated ? 3600 : 2600);
-  }
-
-  function importSyncFile(file) {
-    var reader = new FileReader();
-    reader.onerror = function () { toast('读取共享包失败'); };
-    reader.onload = function () {
-      var data;
-      try { data = JSON.parse(String(reader.result)); }
-      catch (err) { toast('文件格式不正确，请选择拾光导出的共享包文件'); return; }
-      mergePack(data);
-    };
-    reader.readAsText(file, 'utf-8');
-  }
-
-  function openPackTextModal(mode) {
-    var isCopy = mode === 'copy';
-    var text = isCopy ? JSON.stringify(buildPack(), null, 2) : '';
-    openModal('<div class="modal" role="dialog" aria-modal="true" aria-labelledby="packTitle">' +
-      '<h2 class="modal-title" id="packTitle">' + (isCopy ? '复制共享包内容' : '粘贴对方的共享包内容') + '</h2>' +
-      '<div class="hint" style="line-height:1.7">' + (isCopy
-        ? '已生成共享包内容，可直接粘贴到微信发给对方；也可以点「我的」里的导出按钮下载 JSON 文件。'
-        : '把对方发来的整段内容粘贴到下面，点「导入并合并」，不会覆盖你本机的回忆。') + '</div>' +
-      '<textarea id="packText" class="calm-textarea" style="min-height:180px;font-size:12px" placeholder="' +
-        (isCopy ? '' : '在这里粘贴对方发来的共享包内容…') + '">' + esc(text) + '</textarea>' +
-      '<button type="button" class="btn btn-primary" data-action="' + (isCopy ? 'pack-copy-final' : 'pack-merge') + '">' +
-        (isCopy ? '复制内容' : '导入并合并') + '</button>' +
-      '<button type="button" class="btn btn-secondary" data-action="modal-close">关闭</button></div>');
-    var ta = document.getElementById('packText');
-    if (isCopy && ta) {
-      ta.focus();
-      ta.select();
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(text).then(function () {
-          toast('已自动复制，直接粘贴发给对方即可', 4000);
-        }).catch(function () {});
-      }
-    } else if (ta) {
-      ta.focus();
-    }
   }
 
   /* ---------- 事件委托 ---------- */
@@ -876,6 +1041,7 @@
         moodToday.mineAt = Date.now();
         saveState();
         renderAll();
+        liveSetMood();
         break;
       case 'go-calm':
         ui.tab = 'calm';
@@ -916,27 +1082,27 @@
         break;
       case 'save-edit': saveEdit(); break;
       case 'delete-edit':
-        if (ui.edit && ui.edit.id && window.confirm('删除后不可恢复，确定删除这段回忆吗？')) {
-          state.memories = state.memories.filter(function (m) { return m.id !== ui.edit.id; });
+        if (ui.edit && ui.edit.id && window.confirm('删除后不可恢复，确定删除这段回忆吗？（双方都会同步删除）')) {
+          var delId = ui.edit.id;
+          state.memories = state.memories.filter(function (m) { return m.id !== delId; });
           saveState();
           closeModal();
           renderAll();
-          toast('已删除');
+          toast('已删除，正在同步');
+          liveItemWrite('delete', { id: delId });
         }
         break;
       case 'bind-generate': {
         var chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
         var code = '';
         for (var i = 0; i < 6; i += 1) code += chars[Math.floor(Math.random() * chars.length)];
-        state.inviteCode = code;
         if (ui.bindDraft) ui.bindDraft.bindCode = code;
-        saveState();
         renderBindModal();
         toast('绑定对象码已生成，发给对方在两台设备上填同一个码');
         break;
       }
       case 'bind-copy': {
-        var copyCode = (ui.bindDraft && ui.bindDraft.bindCode) || state.profile.bindCode || state.inviteCode;
+        var copyCode = (ui.bindDraft && ui.bindDraft.bindCode) || state.profile.bindCode;
         if (copyCode && navigator.clipboard) {
           navigator.clipboard.writeText(copyCode).then(function () { toast('绑定对象码已复制'); }).catch(function () {});
         }
@@ -955,20 +1121,28 @@
         saveState();
         closeModal();
         renderAll();
-        toast('绑定对象已就位，去「我的」导出共享包发给对方吧');
+        if (!cloudReady()) {
+          toast('已绑定，云端连接中…', 3500);
+          break;
+        }
+        liveJoin(c).then(function (res) {
+          if (!res.ok) {
+            toast(res.reason === 'full' ? '这个绑定对象码已绑定两人，请核对或重新生成' : '云端暂时连不上，稍后会自动重试', 4000);
+          } else {
+            toast(res.partner_joined ? '实时同步已连接，对方改动会自动刷新' : '已连接云端，把绑定对象码发给对方即可互相同步', 4000);
+          }
+        });
         break;
       }
       case 'bind-unbind': {
         var who = state.profile.partnerName ? '「' + state.profile.partnerName + '」' : '对方';
-        if (window.confirm('确定取消与' + who + '的绑定吗？已存入的回忆会保留在本机，绑定对象码与对象称呼将清除，之后可重新绑定。')) {
+        if (window.confirm('确定取消与' + who + '的绑定吗？已存入的回忆会保留，绑定对象码与对象称呼将清除，之后可重新绑定。')) {
+          liveLeave();
           state.profile.bound = false;
           state.profile.paired = false;
           state.profile.bindCode = '';
           state.profile.partnerName = '';
           state.profile.anniversary = '';
-          state.inviteCode = '';
-          state.lastSyncAt = '';
-          if (state.todayStatus) state.todayStatus.partner = null;
           ui.bindDraft = null;
           saveState();
           closeModal();
@@ -977,48 +1151,40 @@
         }
         break;
       }
-      case 'data-export': exportData(); break;
-      case 'pack-copy': openPackTextModal('copy'); break;
-      case 'pack-paste': openPackTextModal('paste'); break;
-      case 'pack-copy-final': {
-        var packText = (document.getElementById('packText') || {}).value || '';
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-          navigator.clipboard.writeText(packText)
-            .then(function () { toast('已复制，直接粘贴发给对方即可', 4000); })
-            .catch(function () { toast('请全选文本框内容手动复制'); });
+      case 'live-sync-now':
+        if (!cloudReady()) { toast('云端暂不可用，请检查网络或使用 WorkBuddy 线上链接'); break; }
+        if (!state.live.connected && state.profile.bindCode) {
+          liveJoin(state.profile.bindCode).then(function (res) {
+            toast(res.ok ? '已连接并同步最新内容' : '连接失败，请稍后重试');
+          });
         } else {
-          toast('请全选文本框内容手动复制');
+          livePull().then(function (res) {
+            toast(res && res.ok ? '已同步最新状态' : '同步失败，请稍后重试');
+          });
         }
         break;
-      }
-      case 'pack-merge': {
-        var raw = (document.getElementById('packText') || {}).value || '';
-        var parsed;
-        try { parsed = JSON.parse(raw.trim()); }
-        catch (err) { toast('粘贴的内容不完整，请复制整段共享包内容'); return; }
-        mergePack(parsed);
-        break;
-      }
-      case 'sync-import': {
-        var syncInput = document.getElementById('syncImportInput');
-        if (syncInput) syncInput.click();
-        break;
-      }
       case 'data-clear':
-        if (window.confirm('将清空本机所有已存入的回忆，不可恢复。确定吗？')) {
+        if (window.confirm('将清空双方所有已存入的回忆，不可恢复。确定吗？')) {
           state.memories = [];
+          state.live.cloudIds = [];
           saveState();
           renderAll();
-          toast('已清空回忆');
+          toast('已清空回忆，正在同步');
+          liveItemWrite('clear');
         }
         break;
       case 'data-reset':
         if (window.confirm('将用演示数据覆盖当前内容，确定吗？')) {
+          var prevLive = state.live;
           state = defaultState();
+          state.live = prevLive;
           saveState();
           closeModal();
           renderAll();
           toast('已恢复演示数据');
+          if (state.live.connected && state.live.code) {
+            state.memories.forEach(function (m) { liveItemWrite('upsert', m); });
+          }
         }
         break;
       default: break;
@@ -1064,10 +1230,6 @@
         .catch(function (err) { toast(err.message || '照片处理失败'); });
       e.target.value = '';
     }
-    if (e.target.id === 'syncImportInput' && e.target.files && e.target.files[0]) {
-      importSyncFile(e.target.files[0]);
-      e.target.value = '';
-    }
     if (e.target.hasAttribute('data-bind-field') && ui.bindDraft) {
       ui.bindDraft[e.target.getAttribute('data-bind-field')] = e.target.value;
     }
@@ -1077,5 +1239,21 @@
     renderAll();
   });
 
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'visible' && cloud) livePull();
+  });
+  window.addEventListener('focus', function () { if (cloud) livePull(); });
+
   renderAll();
+  initCloud();
+  if (!cloud) {
+    var sdkEl = document.getElementById('cloudSdk');
+    if (sdkEl) sdkEl.addEventListener('load', initCloud);
+    var sdkTries = 0;
+    var sdkTimer = setInterval(function () {
+      sdkTries += 1;
+      if (cloud || sdkTries > 40) { clearInterval(sdkTimer); return; }
+      initCloud();
+    }, 250);
+  }
 })();
