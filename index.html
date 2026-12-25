@@ -6,6 +6,19 @@
   <meta name="theme-color" content="#FAF6F0" />
   <meta name="description" content="拾光 · 情侣关系陪伴网页版：主动存下回忆，情绪上头时先缓一缓" />
   <title>拾光 · 今天，也好好说话</title>
+  <script>
+    (function () {
+      /* 云端只接受 WorkBuddy 发布域名的请求（Origin 精确校验）。
+         从 GitHub Pages 等其他入口打开时，自动前往同一应用的实时同步版，
+         本地数据、绑定关系与主入口完全共用。 */
+      var LIVE = 'https://shiguang-couple-96398.app.workbuddy.host';
+      var host = location.hostname;
+      var isLive = location.origin === LIVE || host === 'localhost' || host === '127.0.0.1';
+      if (isLive) return;
+      location.replace(LIVE + '/?sharecode=Z3BWRXBC2C' + (location.hash || ''));
+      window.__SG_REDIRECTING__ = true;
+    })();
+  </script>
   <script async src="https://cdn.jsdelivr.net/npm/@tencent-ai/workbuddy-analytics@latest/lib/analytics.global.js"></script>
   <link rel="stylesheet" href="styles.css" />
 </head>
@@ -17,7 +30,22 @@
   </div>
   <div id="modalRoot"></div>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script async id="cloudSdk" src="https://cdn.jsdelivr.net/npm/@tencent-ai/workbuddy-cloud-sdk@dev/lib/index.global.js"></script>
-  <script src="app.js"></script>
+  <script>
+    if (!window.__SG_REDIRECTING__) {
+      var cloudSdk = document.createElement('script');
+      cloudSdk.async = true;
+      cloudSdk.id = 'cloudSdk';
+      cloudSdk.src = 'vendor/workbuddy-cloud-sdk.js';
+      cloudSdk.onerror = function () {
+        /* 本地 SDK 文件异常时才回退到 CDN */
+        cloudSdk.onerror = null;
+        cloudSdk.src = 'https://cdn.jsdelivr.net/npm/@tencent-ai/workbuddy-cloud-sdk@dev/lib/index.global.js';
+      };
+      document.body.appendChild(cloudSdk);
+      var appScript = document.createElement('script');
+      appScript.src = 'app.js';
+      document.body.appendChild(appScript);
+    }
+  </script>
 </body>
 </html>
