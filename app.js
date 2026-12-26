@@ -1,8 +1,10 @@
 /* 拾光 · 网页应用前端逻辑（云端实时同步 + 大模型语气识别）
  * 合规边界：不读取、不监听任何聊天记录；仅在用户主动提交文字后，通过 WorkBuddy 云服务调用
  * 云端大模型分析这段文字，异常时自动回退本地关键词规则；
- * 两人输入同一个「绑定对象码」后，今日状态与共同回忆通过云端实时同步，任一方变更会自动刷新；
- * 已移除共享包导入/导出；未接入账号登录与消息推送。
+ * 两人输入同一个「绑定对象码」后，今日状态、共同回忆、养宠与「悄悄话」通过云端实时同步，任一方变更会自动刷新；
+ * 「对话」页内置发送前的 AI 语气把关：用户点「让 AI 看看」时才分析输入框里这句话，
+ * 可点「用这个说法」换成更温和的一句再发送；AI 不会自动分析、更不会自动发送；
+ * 已移除独立「冷静」页与共享包导入/导出；未接入账号登录与消息推送。
  */
 (function () {
   'use strict';
@@ -35,6 +37,8 @@
     coin: '<svg class="icon-inline" viewBox="0 0 20 20" fill="none"><circle cx="10" cy="10" r="7.3" fill="currentColor" opacity=".16"/><circle cx="10" cy="10" r="7.3" stroke="currentColor" stroke-width="1.5"/><path d="M10 6.1l1.15 2.35 2.55.35-1.85 1.8.45 2.55L10 11.95 7.7 13.15l.45-2.55L6.3 8.8l2.55-.35z" fill="currentColor"/></svg>',
     gem: '<svg class="icon-inline" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M6.3 3.6h7.4l3.2 4.3L10 16.6 3.1 7.9z"/><path d="M3.1 7.9h13.8M7.5 7.9L10 16.6l2.5-8.7M6.3 3.6l1.2 4.3M13.7 3.6l-1.2 4.3"/></svg>',
     edit: '<svg class="icon-inline" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 16l.6-3.2L13.4 4a1.7 1.7 0 0 1 2.4 0l.2.2a1.7 1.7 0 0 1 0 2.4L7.2 15.4 4 16z"/><path d="M12 5.6l2.4 2.4"/></svg>',
+    send: '<svg class="icon-inline" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"><path d="M17.2 3.1L9.4 10.9M17.2 3.1l-5 13.4-2.8-5.6-5.6-2.8z"/></svg>',
+    spark: '<svg class="icon-inline" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"><path d="M10 2.6l1.55 4.25L15.8 8.4l-4.25 1.55L10 14.2l-1.55-4.25L4.2 8.4l4.25-1.55z"/><path d="M15.6 13.2l.65 1.75 1.75.65-1.75.65-.65 1.75-.65-1.75-1.75-.65 1.75-.65z"/></svg>',
     chevron: '<svg class="icon-inline" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5l4.5 4.5L6 12.5"/></svg>'
   };
 
@@ -42,7 +46,7 @@
     { key: 'today', label: '今天', icon: 'sun' },
     { key: 'memories', label: '回忆', icon: 'image' },
     { key: 'pet', label: '宠物', icon: 'paw' },
-    { key: 'calm', label: '冷静', icon: 'drop' },
+    { key: 'chat', label: '对话', icon: 'chat' },
     { key: 'mine', label: '我的', icon: 'user' }
   ];
 
@@ -143,8 +147,9 @@
       ],
       mood: 2,
       todayStatus: freshTodayStatus(2),
-      calmDraft: '',
       lastAnalysis: null,
+      chat: freshChat(),
+      chatDraft: '',
       remindCursor: 0,
       live: freshLive(),
       pet: freshPetState(),
@@ -169,6 +174,67 @@
       code: '', token: '', slot: '', rev: 0, itemsRev: 0, day: '',
       cloudIds: [], partnerJoined: false, connected: false, lastPullAt: 0, error: ''
     };
+  }
+
+  /* ---------- 悄悄话（与回忆共用绑定空间的条目，云端无新增表结构） ---------- */
+  function freshChat() {
+    return { messages: [], lastReadAt: 0 };
+  }
+
+  // 只认带 type:'chat' 的条目；id 以 c 开头且符合云端 p_id 规则
+  function safeChat(raw) {
+    if (!raw || typeof raw !== 'object' || raw.type !== 'chat') return null;
+    var id = typeof raw.id === 'string' ? raw.id : '';
+    if (!/^c[A-Za-z0-9_-]{1,63}$/.test(id)) return null;
+    var text = String(raw.text == null ? '' : raw.text).trim().slice(0, 500);
+    if (!text) return null;
+    return {
+      id: id,
+      type: 'chat',
+      text: text,
+      kind: raw.kind === 'calm' ? 'calm' : 'text',
+      by: raw.by === 'b' ? 'b' : 'a',
+      at: Math.max(0, Number(raw.at) || 0)
+    };
+  }
+
+  function chatSort(a, b) {
+    var d = (a.at || 0) - (b.at || 0);
+    if (d) return d;
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  }
+
+  function trimChat() {
+    if (!state.chat || !Array.isArray(state.chat.messages)) return;
+    state.chat.messages.sort(chatSort);
+    if (state.chat.messages.length > 300) {
+      state.chat.messages = state.chat.messages.slice(-300);
+    }
+  }
+
+  // 本地缓存恢复：没确认发出的消息（local）标成 failed，等重试或手动点一下
+  function normalizeChat(raw) {
+    var out = freshChat();
+    if (!raw || typeof raw !== 'object') return out;
+    out.lastReadAt = Math.max(0, Number(raw.lastReadAt) || 0);
+    if (!Array.isArray(raw.messages)) return out;
+    var seen = {};
+    raw.messages.forEach(function (m) {
+      if (!m || typeof m !== 'object') return;
+      var c = safeChat(m);
+      if (!c || seen[c.id]) return;
+      seen[c.id] = true;
+      out.messages.push({
+        id: c.id, type: 'chat', text: c.text, kind: c.kind, by: c.by,
+        at: c.at || Date.now(),
+        gotAt: Math.max(0, Number(m.gotAt) || c.at || Date.now()),
+        ackRev: Math.max(0, Number(m.ackRev) || 0),
+        local: !!m.local, failed: !!m.local
+      });
+    });
+    out.messages.sort(chatSort);
+    if (out.messages.length > 300) out.messages = out.messages.slice(-300);
+    return out;
   }
 
   function freshTodayStatus(mine) {
@@ -202,8 +268,11 @@
       parsed.todayStatus = (parsed.todayStatus && typeof parsed.todayStatus === 'object')
         ? parsed.todayStatus
         : freshTodayStatus(parsed.mood);
-      parsed.calmDraft = typeof parsed.calmDraft === 'string' ? parsed.calmDraft : '';
       parsed.lastAnalysis = null;
+      parsed.chat = normalizeChat(parsed.chat);
+      var legacyCalmDraft = typeof parsed.calmDraft === 'string' ? parsed.calmDraft.slice(0, 500) : '';
+      parsed.chatDraft = typeof parsed.chatDraft === 'string' ? parsed.chatDraft.slice(0, 500) : (legacyCalmDraft || '');
+      delete parsed.calmDraft;
       parsed.remindCursor = parsed.remindCursor || 0;
       // 清理旧共享包相关字段
       delete parsed.inviteCode;
@@ -255,7 +324,8 @@
         memories: state.memories,
         mood: state.mood,
         todayStatus: state.todayStatus,
-        calmDraft: state.calmDraft,
+        chat: state.chat,
+        chatDraft: state.chatDraft,
         remindCursor: state.remindCursor,
         live: state.live,
         pet: state.pet,
@@ -375,7 +445,8 @@
       if (res.ok) {
         if (typeof res.items_rev === 'number') state.live.itemsRev = res.items_rev;
         if (item && action === 'upsert') {
-          if (state.live.cloudIds.indexOf(item.id) < 0) state.live.cloudIds.push(item.id);
+          // 悄悄话不进入回忆的 cloudIds，回忆的删除对账不受影响
+          if (item.type !== 'chat' && state.live.cloudIds.indexOf(item.id) < 0) state.live.cloudIds.push(item.id);
         } else if (item && action === 'delete') {
           state.live.cloudIds = state.live.cloudIds.filter(function (x) { return x !== item.id; });
         }
@@ -446,13 +517,19 @@
     return '';
   }
 
-  function mergeCloudItems(items) {
+  function mergeCloudItems(items, pullRev) {
     if (!Array.isArray(items)) return false;
     var changed = false;
     var index = {};
+    var memItems = [];
+    var chatItems = [];
+    items.forEach(function (m) {
+      if (m && typeof m === 'object' && m.type === 'chat') chatItems.push(m);
+      else memItems.push(m);
+    });
     state.memories.forEach(function (m, i) { index[m.id] = i; });
     var incomingIds = {};
-    items.forEach(function (m) {
+    memItems.forEach(function (m) {
       if (!m || typeof m !== 'object' || typeof m.id !== 'string') return;
       var safe = {
         id: m.id,
@@ -494,6 +571,54 @@
       changed = true;
     }
     state.live.cloudIds = Object.keys(incomingIds);
+    if (mergeChats(chatItems, pullRev || 0)) changed = true;
+    return changed;
+  }
+
+  // 合并云端悄悄话：按 id 幂等新增/更新；本地未发出的保留；云端已清掉的移除
+  function mergeChats(items, pullRev) {
+    if (!state.chat || !Array.isArray(state.chat.messages)) state.chat = freshChat();
+    var messages = state.chat.messages;
+    var map = {};
+    messages.forEach(function (m) { if (m && m.id) map[m.id] = m; });
+    var seen = {};
+    var changed = false;
+    var now = Date.now();
+    (items || []).forEach(function (raw) {
+      var c = safeChat(raw);
+      if (!c) return;
+      seen[c.id] = true;
+      var ex = map[c.id];
+      if (ex) {
+        if (ex.text !== c.text || ex.kind !== c.kind || ex.by !== c.by || (ex.at || 0) !== c.at) {
+          ex.text = c.text; ex.kind = c.kind; ex.by = c.by; ex.at = c.at;
+          changed = true;
+        }
+        if (ex.local || ex.failed) { ex.local = false; ex.failed = false; changed = true; }
+      } else {
+        var nm = {
+          id: c.id, type: 'chat', text: c.text, kind: c.kind, by: c.by, at: c.at,
+          gotAt: now, ackRev: 0, local: false, failed: false
+        };
+        messages.push(nm);
+        map[c.id] = nm;
+        changed = true;
+      }
+    });
+    var keep = [];
+    messages.forEach(function (m) {
+      if (!m) return;
+      if (seen[m.id]) { keep.push(m); return; }
+      if (m.local || m.failed) { keep.push(m); return; }
+      // 自己刚发出、这轮拉取还没看到的保留（避免把在途消息误删）
+      if ((m.ackRev || 0) > pullRev) { keep.push(m); return; }
+      changed = true;
+    });
+    if (keep.length !== messages.length) state.chat.messages = keep;
+    if (changed) {
+      trimChat();
+      if (ui.tab === 'chat') state.chat.lastReadAt = Date.now();
+    }
     return changed;
   }
 
@@ -501,8 +626,10 @@
     if (pulling || !state.live.connected || !state.live.code || !state.live.token) return Promise.resolve();
     pulling = true;
     var prevItemsRev = state.live.itemsRev;
+    var prevJoined = state.live.partnerJoined;
     return liveCall('pull').then(function (res) {
       if (!res.ok) { pulling = false; return res; }
+      var joinedChanged = prevJoined !== state.live.partnerJoined;
       var moodChanged = applyPartnerMood(res);
       var needItems = prevItemsRev === 0 ||
         (typeof res.items_rev === 'number' && res.items_rev !== prevItemsRev);
@@ -512,17 +639,26 @@
       return p.then(function (itemsRes) {
         var itemsChanged = false;
         if (itemsRes && itemsRes.ok) {
-          itemsChanged = mergeCloudItems(itemsRes.items);
-          if (typeof itemsRes.items_rev === 'number') state.live.itemsRev = itemsRes.items_rev;
+          var pullRev = typeof itemsRes.items_rev === 'number' ? itemsRes.items_rev : 0;
+          state.live.itemsRev = pullRev;
+          itemsChanged = mergeCloudItems(itemsRes.items, pullRev);
         }
         state.live.lastPullAt = Date.now();
         if (state.petMeta.queue.length || (PET && PET.hasData(state.pet) && !state.petMeta.synced)) {
           petFlush();
         }
-        if (moodChanged || itemsChanged) {
+        chatFlush();
+        if (moodChanged || itemsChanged || joinedChanged) {
           saveState();
           updateTodayPairCard();
-          if (itemsChanged && ui.tab !== 'calm') renderAll();
+          if (ui.tab === 'chat') {
+            updateChatView();
+          } else if (itemsChanged) {
+            renderAll();
+          } else {
+            updateLiveBadge();
+            if (joinedChanged) { updateTodayPairCard(); renderNav(); }
+          }
         } else {
           saveState();
           updateLiveBadge();
@@ -539,6 +675,10 @@
       state.live = freshLive();
       state.live.code = code;
       state.live.token = makeToken();
+      // 进入另一个绑定空间时清掉本机旧对话缓存（同一绑定空间的历史会重新从云端拉回）
+      state.chat = freshChat();
+      state.chatDraft = '';
+      cancelAnalysis();
     } else {
       state.live.token = state.live.token || makeToken();
     }
@@ -554,6 +694,8 @@
       }).then(function () {
         return petAfterJoin();
       }).then(function () {
+        chatFlush(true);
+      }).then(function () {
         saveState();
         renderAll();
         return res;
@@ -566,6 +708,9 @@
       liveCall('leave');
     }
     state.live = freshLive();
+    state.chat = freshChat();
+    state.chatDraft = '';
+    cancelAnalysis();
     state.petMeta = freshPetMeta();
     state.petMeta.synced = !(PET && PET.hasData(state.pet));
     if (state.todayStatus) {
@@ -820,6 +965,293 @@
     return '已和对方实时同步';
   }
 
+  /* ---------- 悄悄话：发送、同步与界面 ---------- */
+  function chatCanSend() {
+    return !!(cloudReady() && state.live.connected && state.live.code && state.live.token &&
+      (state.live.slot === 'a' || state.live.slot === 'b'));
+  }
+
+  function newChatId() {
+    return 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  }
+
+  function chatUnreadCount() {
+    if (!state.chat || !Array.isArray(state.chat.messages)) return 0;
+    var mine = mySlot();
+    var since = Number(state.chat.lastReadAt) || 0;
+    var n = 0;
+    state.chat.messages.forEach(function (m) {
+      if (m && m.by !== mine && (Number(m.gotAt) || 0) > since) n += 1;
+    });
+    return n;
+  }
+
+  function markChatRead() {
+    if (!state.chat) state.chat = freshChat();
+    var now = Date.now();
+    if (!state.chat.lastReadAt || now - state.chat.lastReadAt > 400) {
+      state.chat.lastReadAt = now;
+      saveState();
+    }
+  }
+
+  // 发送一条悄悄话：先本地落地（乐观更新），再以同一个 id upsert 到云端（幂等，可重试）
+  function chatSend(text, kind) {
+    text = String(text == null ? '' : text).trim().slice(0, 500);
+    if (!text) return { ok: false, reason: 'empty' };
+    if (!chatCanSend()) return { ok: false, reason: 'offline' };
+    if (!state.chat || !Array.isArray(state.chat.messages)) state.chat = freshChat();
+    var mine = mySlot();
+    var now = Date.now();
+    var msg = {
+      id: newChatId(), type: 'chat', text: text,
+      kind: kind === 'calm' ? 'calm' : 'text',
+      by: mine, at: now, gotAt: now, ackRev: 0,
+      local: true, failed: false
+    };
+    state.chat.messages.push(msg);
+    trimChat();
+    saveState();
+    chatUpload(msg);
+    return { ok: true, msg: msg };
+  }
+
+  function chatUpload(msg) {
+    if (!msg || msg.sending) return;
+    if (!chatCanSend()) {
+      msg.failed = true;
+      saveState();
+      return;
+    }
+    msg.sending = true;
+    msg.failed = false;
+    liveItemWrite('upsert', {
+      id: msg.id, type: 'chat', text: msg.text, kind: msg.kind, by: msg.by, at: msg.at
+    }).then(function (res) {
+      msg.sending = false;
+      if (res && res.ok) {
+        msg.ackRev = typeof res.items_rev === 'number' ? res.items_rev : (state.live.itemsRev || 0);
+        msg.local = false;
+        msg.failed = false;
+      } else {
+        msg.failed = true;
+      }
+      saveState();
+      if (ui.tab === 'chat' && !ui.modal) updateChatView();
+      else renderNav();
+      if (msg.failed) toast('消息暂时没发出去，点一下那条消息可以重试', 3200);
+    });
+  }
+
+  // 补发：平时只补在途的本地消息；刚连上云端时（force）把之前没发出去的也一起重试
+  function chatFlush(force) {
+    if (!state.chat || !chatCanSend()) return;
+    state.chat.messages.forEach(function (m) {
+      if (m && m.local && !m.sending && (force || !m.failed)) chatUpload(m);
+    });
+  }
+
+  function doChatSend() {
+    var text = (state.chatDraft || '').trim();
+    if (!text) { toast('先写一句想对 TA 说的话'); return; }
+    if (!chatCanSend()) {
+      toast(cloudReady() ? '正在连接云端，稍等一下再发' : '离线模式暂时发不出去；用 WorkBuddy 线上链接打开即可实时同步', 3200);
+      return;
+    }
+    var a = state.lastAnalysis;
+    var gentle = !!(a && a.source === 'chat' && a.suggestion && a.level !== 'low' && text === a.suggestion);
+    var res = chatSend(text, gentle ? 'calm' : 'text');
+    if (!res.ok) { toast('暂时发不出去，稍后再试'); return; }
+    state.chatDraft = '';
+    cancelAnalysis();
+    saveState();
+    renderAll();
+    var el = document.getElementById('chatInput');
+    if (el) { try { el.focus(); } catch (_) {} }
+  }
+
+  function chatDayLabel(day) {
+    var today = PET ? PET.todayStr() : dateOfTs(Date.now());
+    if (day === today) return '今天';
+    if (day === dateOfTs(Date.now() - DAY)) return '昨天';
+    var parts = String(day || '').split('-');
+    if (parts.length === 3) return Number(parts[1]) + '月' + Number(parts[2]) + '日';
+    return String(day || '');
+  }
+
+  function chatMessagesHtml() {
+    var list = (state.chat && state.chat.messages) || [];
+    if (!list.length) {
+      return '<div class="chat-empty"><div class="chat-empty-ic">' + ICONS.chat + '</div>' +
+      '<div class="empty-title">还没有悄悄话</div>' +
+      '<div class="empty-desc">想说什么都可以从一句「在吗」开始；<br>拿不准怎么说时，发之前先点「让 AI 看看」，它会给你一个更温和的说法。</div></div>';
+    }
+    var mine = mySlot();
+    var html = '';
+    var lastDay = '';
+    list.forEach(function (m) {
+      if (!m || !m.text) return;
+      var day = m.at ? dateOfTs(m.at) : '';
+      if (day && day !== lastDay) {
+        html += '<div class="chat-day"><span>' + esc(chatDayLabel(day)) + '</span></div>';
+        lastDay = day;
+      }
+      var own = m.by === mine;
+      var d = new Date(m.at || Date.now());
+      var time = pad(d.getHours()) + ':' + pad(d.getMinutes());
+      var failed = own && m.failed;
+      var status = '';
+      if (own && m.local) status = failed ? ' · 未发送，点这里重试' : ' · 发送中…';
+      html += '<div class="chat-row ' + (own ? 'is-me' : 'is-them') + '">' +
+        '<div class="chat-bubble' + (m.kind === 'calm' ? ' is-calm' : '') + (failed ? ' is-failed' : '') + '"' +
+        (failed ? ' data-action="chat-retry" data-id="' + esc(m.id) + '" role="button" tabindex="0" title="点这里重试发送"' : '') + '>' +
+        (m.kind === 'calm' ? '<div class="chat-kind">' + ICONS.spark + '用更温和的说法发出</div>' : '') +
+        '<div class="chat-text">' + esc(m.text) + '</div>' +
+        '<div class="chat-meta">' + time + esc(status) + '</div>' +
+        '</div></div>';
+    });
+    return html;
+  }
+
+  function scrollChatToBottom(force) {
+    var list = document.getElementById('chatList');
+    if (!list) return;
+    if (force) { list.scrollTop = list.scrollHeight; return; }
+    if (list.scrollHeight - list.scrollTop - list.clientHeight < 100) list.scrollTop = list.scrollHeight;
+  }
+
+  // 新消息到达时只更新列表与角标，不整页重绘，避免打断正在输入的文字
+  function updateChatView() {
+    if (ui.tab !== 'chat') return;
+    var list = document.getElementById('chatList');
+    if (list) {
+      var near = list.scrollHeight - list.scrollTop - list.clientHeight < 100;
+      list.innerHTML = chatMessagesHtml();
+      list.scrollTop = near ? list.scrollHeight : list.scrollTop;
+    }
+    var ph = document.getElementById('chatPeerHint');
+    if (ph) ph.style.display = state.live.partnerJoined ? 'none' : '';
+    var lb = document.getElementById('chatLiveBadge');
+    if (lb) lb.innerHTML = liveBadgeHtml();
+    var sendBtn = document.querySelector('.chat-send-btn');
+    if (sendBtn) sendBtn.disabled = !chatCanSend();
+    markChatRead();
+    renderNav();
+  }
+
+  // 输入框随内容自动长高（最多 120px），避免多行草稿被挡住
+  function autoGrowChatInput(el) {
+    if (!el) return;
+    el.style.height = 'auto';
+    var border = Math.max(0, (el.offsetHeight || 0) - (el.clientHeight || 0));
+    var h = Math.max(46, Math.min(120, (el.scrollHeight || 46) + border + 1));
+    el.style.height = h + 'px';
+  }
+
+  function showChatAiCard() {
+    var el = document.getElementById('chatAiCard');
+    if (!el || !el.scrollIntoView) return;
+    try { el.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }
+    catch (_) { try { el.scrollIntoView(false); } catch (__) {} }
+  }
+
+  // 草稿变动时只切换提示与按钮显隐，不整页重绘以免打断输入
+  function syncChatAiStale() {
+    var a = state.lastAnalysis;
+    if (!a || a.source !== 'chat') return;
+    var draft = (state.chatDraft || '').trim();
+    var src = (a.sourceText || '').trim();
+    var sugg = (a.suggestion || '').trim();
+    var stale = !a.streaming && !a.rephrasing && draft !== src && draft !== sugg;
+    var applied = !!(sugg && draft === sugg && draft !== src);
+    var staleEl = document.getElementById('chatAiStale');
+    if (staleEl) staleEl.style.display = stale ? '' : 'none';
+    var appliedEl = document.getElementById('chatAiApplied');
+    if (appliedEl) appliedEl.style.display = applied ? '' : 'none';
+    var card = document.getElementById('chatAiCard');
+    if (card) card.classList.toggle('is-stale', stale);
+    var showActions = !stale && !applied && !a.streaming && !a.rephrasing;
+    ['rephrase', 'suggest'].forEach(function (act) {
+      var btn = document.querySelector('#aiActions [data-action="' + act + '"]');
+      if (btn) btn.style.display = showActions ? '' : 'none';
+    });
+  }
+
+  function renderChat() {
+    var name = state.profile.partnerName || 'TA';
+    var bound = !!(state.profile.bindCode && (state.profile.paired || state.profile.bound));
+    var html = '<div class="main-inner chat-page">' +
+      '<div class="page-heading"><h1 class="page-title">悄悄话</h1><p class="page-sub">把想说的话，好好告诉 TA</p></div>' +
+      '<div class="notice-card">' + ICONS.lock +
+      '<span>只有加入同一个绑定对象码的你们能看到。消息存在你们的绑定空间里，每 4 秒自动同步；发之前可以点「让 AI 看看」给语气把把关，只在你点的时候才分析这句话。</span></div>';
+    if (!bound && !state.live.connected) {
+      return html +
+        '<div class="card chat-empty-card">' +
+        '<div class="chat-empty-ic">' + ICONS.chat + '</div>' +
+        '<div class="empty-title">绑定对象后就能开始对话</div>' +
+        '<div class="empty-desc">在「我的」里和 TA 设置同一个 6 位绑定对象码，就能在这里说悄悄话；发送前还可以让 AI 先看看这句话。</div>' +
+        '<button type="button" class="btn btn-primary" data-action="bind-open">设置绑定对象码</button>' +
+        '</div></div>';
+    }
+    var canSend = chatCanSend();
+    var footHint = canSend
+      ? '只有你们两个人能看到 · Enter 发送'
+      : (cloudReady() ? '正在连接云端，稍等一下…' : '离线模式 · 暂时不能发送');
+    var draftText = (state.chatDraft || '').trim();
+    var a = (state.lastAnalysis && state.lastAnalysis.source === 'chat') ? state.lastAnalysis : null;
+    var aiStreaming = !!(a && a.streaming);
+    var aiStale = false;
+    var aiCard = '';
+    if (a) {
+      var srcText = (a.sourceText || '').trim();
+      var suggText = (a.suggestion || '').trim();
+      aiStale = !aiStreaming && !a.rephrasing && draftText !== srcText && draftText !== suggText;
+      var aiApplied = !!(suggText && draftText === suggText && draftText !== srcText);
+      var showSugg = !!(a.suggestion || a.rephrasing || aiStreaming);
+      var canRephrase = llmReady() && !aiStreaming && !a.rephrasing;
+      var hideActs = (aiStale || aiApplied) ? ' style="display:none"' : '';
+      aiCard = '<div class="chat-ai-card' + (aiStale ? ' is-stale' : '') + '" id="chatAiCard">' +
+        '<div class="row-between"><span class="result-title">' + ICONS.spark + '发之前，先看看语气</span>' +
+        '<span class="tag-pill' + (a.level === 'high' ? ' tag-warn' : '') + '" id="aiLabel">' + esc(a.label || '识别中…') + '</span></div>' +
+        '<div class="result-desc' + (aiStreaming ? ' is-typing' : '') + '" id="aiDesc">' + esc(a.description || (aiStreaming ? '正在理解这句话…' : '')) + '</div>' +
+        '<div class="bar-bg"><div class="bar-fill" id="aiBar" style="width:' + (a.score || 0) + '%"></div></div>' +
+        '<div class="suggestion-box" id="aiSuggBox"' + (showSugg ? '' : ' style="display:none"') + '>温和一点可以这样说：「<span id="aiSuggText"' +
+        (aiStreaming || a.rephrasing ? ' class="is-typing"' : '') + '>' + esc(a.suggestion || (a.rephrasing ? '正在换一种说法…' : '')) + '</span>」</div>' +
+        '<div class="hint chat-ai-note" id="chatAiApplied"' + (aiApplied ? '' : ' style="display:none"') + '>已帮你把输入框换成更温和的说法，确认后再点发送就好</div>' +
+        '<div class="hint chat-ai-note" id="chatAiStale"' + (aiStale ? '' : ' style="display:none"') + '>这句话改过了，想再把关就再点一次「让 AI 看看」</div>' +
+        '<div class="row chat-ai-actions" id="aiActions">' +
+        (canRephrase ? '<button type="button" class="btn btn-secondary btn-sm" data-action="rephrase"' + (a.rephrasing ? ' disabled' : '') + hideActs + '>' + (a.rephrasing ? '换个说法中…' : '换个说法') + '</button>' : '') +
+        ((a.suggestion && !aiStreaming && !a.rephrasing) ? '<button type="button" class="btn btn-primary btn-sm" data-action="suggest"' + hideActs + '>用这个说法</button>' : '') +
+        ((!aiStreaming && !a.rephrasing) ? '<button type="button" class="btn btn-secondary btn-sm" data-action="show-memory">看看我们的回忆</button>' : '') +
+        '<button type="button" class="btn btn-link btn-sm" data-action="chat-ai-dismiss">' + ((aiStreaming || a.rephrasing) ? '先收起' : '收起') + '</button>' +
+        '</div>' +
+        '<div class="hint" id="aiEngine">识别引擎：' + esc(a.engine || '') + '</div>' +
+        '</div>';
+    }
+    var scanBusy = llmBusy || rephrasing;
+    var scanLabel = llmBusy ? 'AI 正在看这句话…' : (rephrasing ? 'AI 正在换说法…' : (a ? '再让 AI 看看' : '让 AI 看看这句话'));
+    html += '<div class="card chat-card">' +
+      '<div class="row-between chat-head"><span class="rel-name">和 ' + esc(name) + ' 的对话</span>' +
+      '<span id="chatLiveBadge">' + liveBadgeHtml() + '</span></div>' +
+      '<div class="chat-list" id="chatList" role="log" aria-live="polite" aria-label="对话记录">' + chatMessagesHtml() + '</div>' +
+      '<div class="hint chat-peer-hint" id="chatPeerHint"' + (state.live.partnerJoined ? ' style="display:none"' : '') + '>' +
+      '对方还没加入这个绑定对象码，等 TA 输入同一个码就能看到这里的消息啦</div>' +
+      aiCard +
+      '<div class="chat-compose">' +
+      '<textarea id="chatInput" class="chat-input" data-action="chat-input" rows="1" maxlength="500" placeholder="想对 TA 说点什么…" aria-label="对 TA 说的话">' + esc(state.chatDraft || '') + '</textarea>' +
+      '<button type="button" class="btn btn-primary chat-send-btn" data-action="chat-send"' + (canSend ? '' : ' disabled') + '>' + ICONS.send + '<span>发送</span></button>' +
+      '</div>' +
+      '<div class="row-between chat-scan-row">' +
+      '<button type="button" class="btn btn-secondary btn-sm chat-scan-btn" data-action="chat-ai"' + (scanBusy ? ' disabled' : '') + '>' + ICONS.spark + '<span>' + scanLabel + '</span></button>' +
+      '<span class="hint chat-scan-hint">只读你点的这句话 · 不会自动发送</span>' +
+      '</div>' +
+      '<div class="row-between chat-foot"><span class="hint">' + footHint + '</span><span class="hint chat-count">' + ((state.chatDraft && state.chatDraft.length) || 0) + '/500</span></div>' +
+      '</div>' +
+      '<div class="hint chat-privacy">对话只属于你们两个人。取消绑定后已发的消息会留在你们的绑定空间里，重新绑定同一个码可以找回。</div>' +
+      '</div>';
+    return html;
+  }
+
   function initCloud() {
     if (cloud) return;
     try {
@@ -879,6 +1311,7 @@
   var TYPE_TICK_MS = 28;
   var llmModel = null;
   var llmBusy = false;
+  var analysisRun = 0;
   var typingTimer = null;
   var typingTarget = null;
   var rephrasing = false;
@@ -893,7 +1326,7 @@
     '{"level":"low|medium|high","score":0,"label":"","description":"","suggestion":""}',
     '要求：',
     '- level：low=语气平和；medium=有点上头；high=情绪偏高（含指责、贬低、威胁分手、冷暴力、翻旧账、辱骂等）。',
-    '- score：0-100 整数，越高越需要先冷静。',
+    '- score：0-100 整数，越高越需要先缓一缓再发。',
     '- label：4-6 个字的简短判断。',
     '- description：不超过 45 字，用第二人称先共情或点出风险，温和不指责，不做心理诊断。',
     '- suggestion：level 不是 low 时，给一句第一人称、温和、非暴力沟通的说法（不超过 40 字，表达感受和需要，不说教）；level 为 low 时给空字符串。',
@@ -1300,6 +1733,7 @@
       a.rephrasing = false;
       a.suggestion = doneText;
       renderAll();
+      showChatAiCard();
       toast('已换一种说法');
     }
   }
@@ -1316,7 +1750,7 @@
     var a = state.lastAnalysis;
     if (!a || a.streaming) return;
     if (llmBusy || rephrasing) return;
-    var text = (a.sourceText || state.calmDraft || '').trim();
+    var text = (a.sourceText || state.chatDraft || '').trim();
     if (!text) { toast('先写下想说的话'); return; }
     var prev = a.suggestion || '';
     var history = Array.isArray(a.rephraseHistory) ? a.rephraseHistory.slice() : [];
@@ -1517,7 +1951,7 @@
       } else {
         toast('「' + (m.title || '这段回忆') + '」甜蜜指数 ' + score + '，+' + points + ' 积分' + tail, 3800);
       }
-      if (ui.tab !== 'calm') renderAll();
+      renderAll();
     }
   }
 
@@ -1733,9 +2167,13 @@
   /* ---------- 渲染导航 ---------- */
   function navButtons(compact) {
     return TABS.map(function (t) {
+      var unread = t.key === 'chat' ? chatUnreadCount() : 0;
       return '<button type="button" class="tab-item' + (ui.tab === t.key ? ' active' : '') + '" ' +
-        'data-action="nav" data-tab="' + t.key + '" aria-current="' + (ui.tab === t.key ? 'page' : 'false') + '">' +
-        ICONS[t.icon] + '<span>' + t.label + '</span></button>';
+        'data-action="nav" data-tab="' + t.key + '" aria-current="' + (ui.tab === t.key ? 'page' : 'false') + '"' +
+        (unread ? ' aria-label="' + t.label + '，有 ' + unread + ' 条新消息"' : '') + '>' +
+        '<span class="tab-ic">' + ICONS[t.icon] +
+        (unread ? '<i class="tab-badge">' + (unread > 9 ? '9+' : unread) + '</i>' : '') + '</span>' +
+        '<span>' + t.label + '</span></button>';
     }).join('');
   }
 
@@ -1744,7 +2182,7 @@
       '<div class="brand"><span class="brand-mark">' + ICONS.heart + '</span><span>拾光</span></div>' +
       '<div class="side-nav">' + navButtons(true) + '</div>' +
       '<div class="side-foot"><strong>拾光 · 绑定对象共享</strong>' +
-      '<span>今日状态与共同回忆实时同步；不监听、不读取聊天，冷静页只分析你主动输入的文字</span></div>';
+      '<span>今日状态、共同回忆、养宠与悄悄话实时同步；不监听、不读取聊天，「对话」里只在你点「让 AI 看看」时分析你正在写的那句话</span></div>';
     document.getElementById('bottomTabs').innerHTML =
       '<div class="tab-pill">' + navButtons(false) + '</div>';
   }
@@ -2071,7 +2509,7 @@
 
       renderDailyCard() +
 
-      '<button type="button" class="btn btn-primary" data-action="go-calm">' + ICONS.drop + '有点上头，先冷静一下</button>';
+      '<button type="button" class="btn btn-primary" data-action="go-chat">' + ICONS.chat + '有话想说？去「对话」让 AI 看看再发</button>';
 
     if (latest) {
       html += '<div class="section-title">最近存入</div>' +
@@ -2092,7 +2530,7 @@
       html += '<div class="card" style="margin-top:20px"><div class="rel-name" style="margin-bottom:14px">这一周，你们一起走过的</div>' +
         '<div class="timeline">' +
         '<div><div class="timeline-day">周一</div><div class="timeline-text">存入 3 张海边的照片</div></div>' +
-        '<div><div class="timeline-day">周三</div><div class="timeline-text">一起用了一次「冷静一下」</div></div>' +
+        '<div><div class="timeline-day">周三</div><div class="timeline-text">认真写下了一段想说的话</div></div>' +
         '<div><div class="timeline-day">今天</div><div class="timeline-text">互相说了一句好好说话</div></div>' +
         '</div></div>';
     }
@@ -2163,47 +2601,6 @@
         '<button type="button" class="btn btn-secondary" data-action="upload-photo">存第一段回忆</button></div>';
     }
     return html + '</div>';
-  }
-
-  /* ---------- 渲染：冷静一下（仅在「冷静」页展示） ---------- */
-  function renderCalmPanel() {
-    var a = state.lastAnalysis;
-    var html = '<div class="main-inner">' +
-      '<div class="page-heading"><h1 class="page-title">冷静一下</h1><p class="page-sub">先在这里把情绪放一放</p></div>' +
-
-      '<div class="notice-card">' + ICONS.lock +
-      '<span>写下此刻想对 TA 说的话。AI 只分析你主动输入的这段文字，不会读取微信聊天记录。</span></div>' +
-
-      '<div class="card input-card">' +
-      '<textarea class="calm-textarea" data-action="calm-input" ' +
-      'placeholder="把此刻最想说的话写下来…" maxlength="500" aria-label="此刻想对 TA 说的话">' + esc(state.calmDraft) + '</textarea>' +
-      '<div class="row-between"><span class="hint">不会同步给对方 · 仅用于本次识别</span><span class="hint">' + state.calmDraft.length + '/500</span></div>' +
-      '</div>' +
-      '<button type="button" class="btn btn-primary" data-action="analyze"' + (llmBusy ? ' disabled' : '') + '>' +
-      (llmBusy ? 'AI 正在理解你的话…' : '识别一下这段话') + '</button>';
-
-    if (a) {
-      var streaming = !!a.streaming;
-      var showSugg = !!(a.suggestion || a.rephrasing || streaming);
-      var canRephrase = llmReady() && !streaming;
-      html += '<div class="card result-card" id="aiResultCard" style="margin-top:16px">' +
-        '<div class="row-between"><span class="result-title">语气识别</span>' +
-        '<span class="tag-pill' + (a.level === 'high' ? ' tag-warn' : '') + '" id="aiLabel">' + esc(a.label || '识别中…') + '</span></div>' +
-        '<div class="result-desc' + (streaming ? ' is-typing' : '') + '" id="aiDesc">' + esc(a.description || (streaming ? '正在理解你的话…' : '')) + '</div>' +
-        '<div class="bar-bg"><div class="bar-fill" id="aiBar" style="width:' + (a.score || 0) + '%"></div></div>' +
-        '<div class="suggestion-box" id="aiSuggBox"' + (showSugg ? '' : ' style="display:none"') + '>温和一点可以这样说：「<span id="aiSuggText"' +
-        (streaming || a.rephrasing ? ' class="is-typing"' : '') + '>' + esc(a.suggestion || (a.rephrasing ? '正在换一种说法…' : '')) + '</span>」</div>' +
-        (streaming ? '' :
-          '<div class="row" style="gap:8px;flex-wrap:wrap" id="aiActions">' +
-          (canRephrase ? '<button type="button" class="btn btn-secondary btn-sm" data-action="rephrase"' + (a.rephrasing ? ' disabled' : '') + '>' + (a.rephrasing ? '换个说法中…' : '换个说法') + '</button>' : '') +
-          (a.suggestion ? '<button type="button" class="btn btn-secondary btn-sm" data-action="suggest">用这个说法</button>' : '') +
-          '<button type="button" class="btn btn-secondary btn-sm" data-action="show-memory">看看我们的回忆</button>' +
-          '</div>') +
-        '<div class="hint" id="aiEngine">识别引擎：' + esc(a.engine) + '</div></div>';
-    }
-
-    html += '<div class="demo-note">识别在你主动提交后进行 · 文字会发给云端 AI 做本次分析，不会同步给对方</div></div>';
-    return html;
   }
 
   /* ---------- 渲染：养宠 ---------- */
@@ -2381,38 +2778,47 @@
         ? (state.live.partnerJoined ? '绑定对象 · 实时同步中' : '绑定对象 · 等待对方加入')
         : '绑定对象 · 同步连接中') + '</div></span>' + liveBadgeHtml() + '</div>' +
       '<div class="card menu-card">' +
+      '<button type="button" class="menu-item" data-action="go-chat"><span>我们的悄悄话' + (chatUnreadCount() ? ' <span class="tag-pill" style="margin-left:6px">' + chatUnreadCount() + ' 条新消息</span>' : '') + '</span><span class="chevron">' + ICONS.chevron + '</span></button>' +
       '<button type="button" class="menu-item" data-action="go-pet"><span>我们的宠物' + (state.pet.species ? ' · ' + esc(state.pet.name || '') : '') + '</span><span class="chevron">' + ICONS.chevron + '</span></button>' +
       '<button type="button" class="menu-item" data-action="bind-open"><span>绑定对象码设置</span><span class="chevron">' + ICONS.chevron + '</span></button>' +
       (state.profile.paired || state.profile.bound
         ? '<button type="button" class="menu-item danger" data-action="bind-unbind"><span>取消绑定</span><span class="chevron">' + ICONS.chevron + '</span></button>'
         : '') +
       '<button type="button" class="menu-item" data-action="live-sync-now"><span>立即同步最新状态</span><span class="chevron">' + ICONS.chevron + '</span></button>' +
-      '<button type="button" class="menu-item" data-action="data-clear"><span>清空所有回忆</span><span class="chevron">' + ICONS.chevron + '</span></button>' +
+      '<button type="button" class="menu-item" data-action="data-clear"><span>清空所有回忆与对话</span><span class="chevron">' + ICONS.chevron + '</span></button>' +
       '<button type="button" class="menu-item danger" data-action="data-reset"><span>恢复演示数据</span><span class="chevron">' + ICONS.chevron + '</span></button>' +
       '</div>' +
       '<div class="card card-flat stack"><div class="rel-name">怎么和对方同步？</div>' +
-      '<div class="sub-text">两人输入同一个 6 位绑定对象码即完成绑定。之后任一方更新今天的心情、存入或修改回忆，另一方都会自动刷新。</div>' +
+      '<div class="sub-text">两人输入同一个 6 位绑定对象码即完成绑定。之后任一方更新今天的心情、存入或修改回忆、在「对话」里发悄悄话，另一方都会自动刷新；发之前还能点「让 AI 看看」给语气把把关。</div>' +
       '<div class="sub-text">实时同步需要通过 WorkBuddy 线上链接打开；若在 GitHub Pages 等其他域名打开，云端会拒绝访问，页面会提示离线。</div></div>' +
       '<div class="card card-flat stack"><div class="rel-name">我们的原则</div>' +
       '<div class="sub-text">· 不监听、不读取任何微信聊天记录</div>' +
       '<div class="sub-text">· 只分析你在网页内主动输入的文字</div>' +
+      '<div class="sub-text">· 「对话」里只有你主动点「让 AI 看看」时，才会分析输入框里正在写的这句话</div>' +
+      '<div class="sub-text">· AI 给的温和说法不会自动发出，点「用这个说法」并发送后才算数，也可以照原样发</div>' +
+      '<div class="sub-text">· 悄悄话只有加入同一绑定对象码的你们两个人能看到</div>' +
       '<div class="sub-text">· 双方共同维护同一份回忆，删除也会同步</div>' +
-      '<div class="sub-text">· 取消绑定只解除对象关系，已存入的回忆会保留</div>' +
+      '<div class="sub-text">· 取消绑定只解除对象关系，已存入的回忆与悄悄话会保留</div>' +
       '<div class="sub-text">· 绑定对象码请只发给信任的人</div></div>' +
       '<div class="card" style="border:1px solid var(--line);box-shadow:none">' +
       '<div class="rel-name" style="margin-bottom:6px">关于此网页版</div>' +
-      '<div class="hint" style="line-height:1.8">当前为云端实时同步版：两人使用同一绑定对象码后，今日状态、共同回忆与养宠进度自动同步；「今天」页有每日甜蜜任务（每日一问、本周记录 3 天回忆、陪伴任务），完成后积分直接入账；回忆由 AI 评估甜蜜指数与品质（具体度 / 独特性 / 情感浓度），越用心的回忆积分与珍藏值越高，随手记、重复内容只发象征分且不加珍藏值，同一人 24 小时内多记会递减；对方点「我也记得」可升为共同珍藏并补发积分与珍藏值；甜蜜积分可在小店换零食和玩具，珍藏值只涨不花、用来解锁服装与房间摆设；冷静页语气识别优先使用云端大模型，异常时自动回退本地关键词规则；未接入账号登录与消息推送。</div></div>' +
+      '<div class="hint" style="line-height:1.8">当前为云端实时同步版：两人使用同一绑定对象码后，今日状态、共同回忆、养宠进度与悄悄话自动同步；「今天」页有每日甜蜜任务（每日一问、本周记录 3 天回忆、陪伴任务），完成后积分直接入账；回忆由 AI 评估甜蜜指数与品质（具体度 / 独特性 / 情感浓度），越用心的回忆积分与珍藏值越高，随手记、重复内容只发象征分且不加珍藏值，同一人 24 小时内多记会递减；对方点「我也记得」可升为共同珍藏并补发积分与珍藏值；甜蜜积分可在小店换零食和玩具，珍藏值只涨不花、用来解锁服装与房间摆设；「对话」里发悄悄话前可以让 AI 先看看语气（优先使用云端大模型，异常时自动回退本地关键词规则），可点「用这个说法」换成更温和的一句再发送，也可以照原样发出；未接入账号登录与消息推送。</div></div>' +
       '</div>';
   }
 
   function renderAll() {
-    renderNav();
     var mainHtml = ui.tab === 'memories' ? renderMemories()
       : ui.tab === 'pet' ? renderPet()
+      : ui.tab === 'chat' ? renderChat()
       : ui.tab === 'mine' ? renderMine()
-      : ui.tab === 'calm' ? renderCalmPanel()
       : renderToday();
+    if (ui.tab === 'chat') markChatRead();
+    renderNav();
     document.getElementById('mainView').innerHTML = mainHtml;
+    if (ui.tab === 'chat') {
+      autoGrowChatInput(document.getElementById('chatInput'));
+      scrollChatToBottom(true);
+    }
   }
 
   /* ---------- 弹窗 ---------- */
@@ -2584,7 +2990,7 @@
     if (!d) return;
     var days = p.bound ? daysBetween(p.anniversary) : 0;
     var body =
-      '<div class="hint" style="line-height:1.7">两人输入同一个 6 位绑定对象码即完成绑定；今日状态与共同回忆会自动实时同步。</div>' +
+      '<div class="hint" style="line-height:1.7">两人输入同一个 6 位绑定对象码即完成绑定；今日状态、共同回忆与悄悄话会自动实时同步。</div>' +
       (p.paired
         ? '<div class="card card-flat" style="box-shadow:none"><div class="rel-name">绑定对象码 ' + esc(p.bindCode) + '</div>' +
           '<div class="sub-text">与 ' + esc(p.partnerName) + ' 在一起的第 ' + days + ' 天 · 可随时取消绑定</div></div>'
@@ -2615,51 +3021,62 @@
       '<button type="button" class="btn btn-secondary" data-action="modal-close">关闭</button></div>');
   }
 
-  /* ---------- 业务动作 ---------- */
+  /* ---------- 对话页：发送前的 AI 语气把关 ---------- */
   function finishAnalysis(result, fallback) {
     result.streaming = false;
+    result.source = 'chat';
     state.lastAnalysis = result;
     renderAll();
-    if (result.level !== 'low') {
-      setTimeout(function () { openMemoryRemind(); }, fallback ? 900 : 260);
-    } else if (result.engine.indexOf('本地') !== 0 || !fallback) {
-      toast('语气还算平和，也可以看看我们的回忆');
-    }
+    showChatAiCard();
+    if (result.level === 'low') toast('语气还算平和，可以发送啦');
+  }
+
+  // 取消/收起当前分析：让在途的识别结果失效，避免异步回来又把卡片弹出来
+  function cancelAnalysis() {
+    analysisRun += 1;
+    stopTyping();
+    stopRephrase();
+    llmBusy = false;
+    state.lastAnalysis = null;
   }
 
   function aiErrorToast(code) {
-    if (code === 'quota_rate_limited') return 'AI 调用有点频繁，已先用本地规则识别，请稍后再试';
-    if (code === 'capability_disabled') return 'AI 暂未开启，已先用本地规则识别';
-    if (code === 'login_required') return 'AI 需要登录后使用，已先用本地规则识别';
-    if (code === 'model_not_granted') return '当前模型不可用，已先用本地规则识别';
-    if (code === 'timeout') return 'AI 想得有点久，已先用本地规则识别';
-    return 'AI 暂时不可用，已先用本地规则识别';
+    if (code === 'quota_rate_limited') return 'AI 调用有点频繁，已先用本地规则看看，请稍后再试';
+    if (code === 'capability_disabled') return 'AI 暂未开启，已先用本地规则看看';
+    if (code === 'login_required') return 'AI 需要登录后使用，已先用本地规则看看';
+    if (code === 'model_not_granted') return '当前模型不可用，已先用本地规则看看';
+    if (code === 'timeout') return 'AI 想得有点久，已先用本地规则看看';
+    return 'AI 暂时不可用，已先用本地规则看看';
   }
 
   function runAnalysis() {
-    var text = (state.calmDraft || '').trim();
-    if (!text) { toast('先写下一两句吧'); return; }
+    var text = (state.chatDraft || '').trim();
+    if (!text) { toast('先写一句想对 TA 说的话，再让 AI 看看'); return; }
     if (llmBusy) return;
     if (rephrasing) { toast('正在换一种说法，稍等一下'); return; }
+    var runId = ++analysisRun;
     if (!llmReady()) {
       var local = analyzeTone(text);
       local.sourceText = text;
+      local.source = 'chat';
       finishAnalysis(local, true);
-      toast('AI 暂未连接，已先用本地规则识别');
+      toast('AI 暂未连接，已先用本地规则看看');
       return;
     }
     llmBusy = true;
     stopRephrase();
     state.lastAnalysis = {
       level: '', score: 0, label: '识别中…', description: '', suggestion: '',
-      hits: [], engine: '云端大模型', streaming: true, sourceText: text
+      hits: [], engine: '云端大模型', streaming: true, sourceText: text, source: 'chat'
     };
     typingTarget = { descTarget: '', suggTarget: '', descShown: 0, suggShown: 0, finalResult: null };
     renderAll();
+    showChatAiCard();
     if (typingTimer) clearInterval(typingTimer);
     typingTimer = setInterval(typingTick, TYPE_TICK_MS);
     aiAnalyzeTone(text, {
       onModel: function (model) {
+        if (runId !== analysisRun) return;
         var name = model && (model.name || model.id);
         if (state.lastAnalysis && state.lastAnalysis.streaming) {
           state.lastAnalysis.engine = '云端大模型' + (name ? ' · ' + name : '');
@@ -2667,6 +3084,7 @@
         }
       },
       onProgress: function (raw) {
+        if (runId !== analysisRun) return;
         var t = typingTarget;
         var a = state.lastAnalysis;
         if (!t || !a || !a.streaming) return;
@@ -2679,14 +3097,18 @@
         paintTypingDom();
       }
     }).then(function (result) {
+      if (runId !== analysisRun) return;
+      result.source = 'chat';
       completeTyping(result);
     }).catch(function (err) {
+      if (runId !== analysisRun) return;
       stopTyping();
       llmBusy = false;
       llmModel = null;
       var code = llmErrorCode(err);
       var fallback = analyzeTone(text);
       fallback.sourceText = text;
+      fallback.source = 'chat';
       fallback.engine = '本地关键词规则（AI 暂时不可用）';
       finishAnalysis(fallback, true);
       toast(aiErrorToast(code), 3500);
@@ -2965,10 +3387,22 @@
         renderAll();
         liveSetMood();
         break;
-      case 'go-calm':
-        ui.tab = 'calm';
+      case 'go-chat':
+        ui.tab = 'chat';
         renderAll();
         break;
+      case 'chat-send': doChatSend(); break;
+      case 'chat-ai': runAnalysis(); break;
+      case 'chat-ai-dismiss': cancelAnalysis(); renderAll(); break;
+      case 'chat-retry': {
+        var retryId = target.getAttribute('data-id');
+        var retryMsg = (state.chat.messages || []).find(function (x) { return x && x.id === retryId; });
+        if (retryMsg) {
+          if (!chatCanSend()) toast(cloudReady() ? '正在连接云端，稍等一下再试' : '离线模式暂时发不出去');
+          else chatUpload(retryMsg);
+        }
+        break;
+      }
       case 'bind-open': openBindModal(); break;
       case 'upload-chat': openEditModal('', 'chat'); break;
       case 'upload-photo': openEditModal('', 'photo'); break;
@@ -3055,14 +3489,18 @@
         if (m) openEditModal(m.id);
         break;
       }
-      case 'analyze': runAnalysis(); break;
       case 'rephrase': runRephrase(); break;
       case 'suggest':
         if (state.lastAnalysis && state.lastAnalysis.suggestion) {
-          state.calmDraft = state.lastAnalysis.suggestion;
+          state.chatDraft = state.lastAnalysis.suggestion;
           saveState();
           renderAll();
-          toast('已换成更温和的说法');
+          var gentleInput = document.getElementById('chatInput');
+          if (gentleInput) {
+            autoGrowChatInput(gentleInput);
+            try { gentleInput.focus(); gentleInput.setSelectionRange(gentleInput.value.length, gentleInput.value.length); } catch (_) {}
+          }
+          toast('已换成更温和的说法，确认后再发送');
         }
         break;
       case 'show-memory': openMemoryRemind(); break;
@@ -3173,12 +3611,15 @@
         }
         break;
       case 'data-clear':
-        if (window.confirm('将清空双方所有已存入的回忆，不可恢复。确定吗？')) {
+        if (window.confirm('将清空双方所有已存入的回忆与对话，不可恢复。确定吗？')) {
           state.memories = [];
           state.live.cloudIds = [];
+          state.chat = freshChat();
+          state.chatDraft = '';
+          cancelAnalysis();
           saveState();
           renderAll();
-          toast('已清空回忆，正在同步');
+          toast('已清空回忆与对话，正在同步');
           liveItemWrite('clear');
         }
         break;
@@ -3202,6 +3643,9 @@
 
   document.addEventListener('keydown', function (e) {
     if (e.key === 'Escape' && ui.modal) closeModal();
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.target && e.target.getAttribute) {
+      if (e.target.getAttribute('data-action') === 'chat-input') { e.preventDefault(); doChatSend(); return; }
+    }
     if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('[role="button"]')) {
       e.preventDefault();
       e.target.click();
@@ -3210,15 +3654,14 @@
 
   document.addEventListener('input', function (e) {
     var el = e.target;
-    if (el.getAttribute('data-action') === 'calm-input') {
-      state.calmDraft = el.value;
+    if (el.getAttribute('data-action') === 'chat-input') {
+      state.chatDraft = el.value;
       saveState();
-      // 同步另一处输入框与字数，不整页重绘以免打断输入
-      document.querySelectorAll('[data-action="calm-input"]').forEach(function (ta) {
-        if (ta !== el) ta.value = el.value;
-      });
-      var counter = el.parentElement && el.parentElement.querySelector('.hint:last-child');
-      if (counter) counter.textContent = el.value.length + '/500';
+      var chatCard = el.closest ? el.closest('.chat-card') : (el.parentElement && el.parentElement.parentElement);
+      var chatCount = chatCard && chatCard.querySelector('.chat-count');
+      if (chatCount) chatCount.textContent = el.value.length + '/500';
+      autoGrowChatInput(el);
+      syncChatAiStale();
     } else if (el.hasAttribute('data-edit-field') && ui.edit) {
       ui.edit[el.getAttribute('data-edit-field')] = el.value;
     } else if (el.hasAttribute('data-bind-field') && ui.bindDraft) {
