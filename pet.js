@@ -177,10 +177,16 @@
   }
 
   /* ---------- 宠物状态 ---------- */
+  function freshDaily(date) {
+    return { date: date || '', quiz: {}, done: {} };
+  }
+
   function freshPet() {
     return {
       species: '', palette: 0, name: '', points: 0, affection: 0,
-      owned: [], equipped: {}, scored: {}, fed: 0, plays: 0, playDay: '', createdAt: 0
+      owned: [], equipped: {}, scored: {}, fed: 0, plays: 0, playDay: '',
+      feedDay: '', feedToday: 0, daily: freshDaily(''), taskLog: {},
+      createdAt: 0
     };
   }
 
@@ -203,7 +209,22 @@
     out.fed = intIn(raw.fed, 0, 1000000, 0);
     out.plays = intIn(raw.plays, 0, 1000, 0);
     out.playDay = typeof raw.playDay === 'string' ? raw.playDay.slice(0, 10) : '';
+    out.feedDay = typeof raw.feedDay === 'string' ? raw.feedDay.slice(0, 10) : '';
+    out.feedToday = intIn(raw.feedToday, 0, 1000, 0);
     out.createdAt = Number(raw.createdAt) > 0 ? Number(raw.createdAt) : 0;
+    out.daily = normalizeDaily(raw.daily);
+    var log = {};
+    if (raw.taskLog && typeof raw.taskLog === 'object') {
+      var keys = Object.keys(raw.taskLog).filter(function (k) {
+        return /^\d{4}-\d{2}-\d{2}\|(quiz|mem|sweet|touch|feed)\|[ab]$/.test(k);
+      }).sort();
+      if (keys.length > 400) keys = keys.slice(keys.length - 400);
+      keys.forEach(function (k) {
+        var pts = intIn(raw.taskLog[k], 1, 50, 0);
+        if (pts > 0) log[k] = pts;
+      });
+    }
+    out.taskLog = log;
     var owned = [];
     if (Array.isArray(raw.owned)) {
       raw.owned.forEach(function (id) {
@@ -249,6 +270,94 @@
   }
 
   var PLAY_DAILY_LIMIT = 6;
+
+  /* ---------- 每日甜蜜任务 ---------- */
+  var TASK_REWARD = { quiz: 6, mem: 8, sweet: 8, touch: 6, feed: 6 };
+
+  var DAILY_QUIZ = [
+    { id: 'q01', q: '今天有哪个瞬间，让你觉得有 TA 真好？' },
+    { id: 'q02', q: '这周最想和 TA 一起做的一件小事是什么？' },
+    { id: 'q03', q: '最近 TA 做的哪件小事让你偷偷开心？' },
+    { id: 'q04', q: '如果今天多出一小时，你想和 TA 怎么过？' },
+    { id: 'q05', q: '你最想被 TA 安慰的方式是什么？' },
+    { id: 'q06', q: '你们之间有什么只有彼此懂的暗号或梗？' },
+    { id: 'q07', q: '最近一次被 TA 逗笑，是因为什么？' },
+    { id: 'q08', q: '此刻最想对 TA 说的一句悄悄话是？' },
+    { id: 'q09', q: '你觉得 TA 最近最辛苦的地方是什么？' },
+    { id: 'q10', q: '下一次约会，你想带 TA 去哪里？' },
+    { id: 'q11', q: 'TA 身上哪个小习惯让你觉得很可爱？' },
+    { id: 'q12', q: '最近有什么话想说，却一直没找到时机？' },
+    { id: 'q13', q: '你们最像好朋友的一刻，是什么时候？' },
+    { id: 'q14', q: '希望很多年后，你们还保留现在的哪个习惯？' },
+    { id: 'q15', q: '今天 TA 的哪个表情，让你印象最深？' },
+    { id: 'q16', q: '如果给今天起个名字，你会叫它什么？' }
+  ];
+
+  var DAILY_DEFS = {
+    mem:   { key: 'mem',   ic: 'photo', title: '存下今天的新回忆', desc: '一张照片或一段聊天摘录都算数', reward: TASK_REWARD.mem, cta: '去存回忆', go: 'mem' },
+    sweet: { key: 'sweet', ic: 'heart', title: '给一段回忆测测甜蜜指数', desc: '新回忆会自动评估，旧回忆点开「测测看」', reward: TASK_REWARD.sweet, cta: '去回忆里找', go: 'sweet' },
+    touch: { key: 'touch', ic: 'paw',   title: '摸摸宠物 3 次', desc: '去宠物页摸摸它，顺手攒点亲密度', reward: TASK_REWARD.touch, cta: '去摸摸它', go: 'touch' },
+    feed:  { key: 'feed',  ic: 'coin',  title: '喂宠物吃一次零食', desc: '在甜蜜小店的道具页挑一份小零食', reward: TASK_REWARD.feed, cta: '去喂它', go: 'feed' }
+  };
+
+  function dayHash(str) {
+    var h = 7;
+    var s = String(str || '');
+    for (var i = 0; i < s.length; i += 1) h = (h * 31 + s.charCodeAt(i)) % 999983;
+    return h;
+  }
+
+  /**
+   * 按日期确定当天任务（同一天双方看到同一套）；
+   * 每天 3 件：每日一问（各自回答）+ 记录任务（存回忆 / 测甜蜜）+ 陪伴任务（摸摸 / 喂食）。
+   */
+  function dailyPlan(dateStr) {
+    var day = /^\d{4}-\d{2}-\d{2}$/.test(String(dateStr || '')) ? String(dateStr) : todayStr();
+    var seed = dayHash(day);
+    var q = DAILY_QUIZ[seed % DAILY_QUIZ.length];
+    var recordKey = ((seed >> 3) % 2 === 0) ? 'mem' : 'sweet';
+    var careKey = ((seed >> 5) % 2 === 0) ? 'touch' : 'feed';
+    return {
+      date: day,
+      quiz: { id: q.id, q: q.q, reward: TASK_REWARD.quiz },
+      tasks: [DAILY_DEFS[recordKey], DAILY_DEFS[careKey]]
+    };
+  }
+
+  function cleanAnswer(v) {
+    return String(v == null ? '' : v).replace(/[\u0000-\u001f<>]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+  }
+
+  function normalizeDaily(raw) {
+    var out = freshDaily('');
+    if (!raw || typeof raw !== 'object') return out;
+    out.date = /^\d{4}-\d{2}-\d{2}$/.test(String(raw.date || '')) ? String(raw.date) : '';
+    if (!out.date) return out;
+    if (raw.quiz && typeof raw.quiz === 'object') {
+      ['a', 'b'].forEach(function (who) {
+        var q = raw.quiz[who];
+        if (!q || typeof q !== 'object') return;
+        var text = cleanAnswer(q.text);
+        if (!text) return;
+        out.quiz[who] = { text: text, at: Number(q.at) > 0 ? Number(q.at) : 0 };
+      });
+    }
+    if (raw.done && typeof raw.done === 'object') {
+      ['mem', 'sweet', 'touch', 'feed'].forEach(function (k) {
+        var d = raw.done[k];
+        if (!d || typeof d !== 'object') return;
+        out.done[k] = { by: d.by === 'b' ? 'b' : 'a', at: Number(d.at) > 0 ? Number(d.at) : 0 };
+      });
+    }
+    return out;
+  }
+
+  function pruneTaskLog(log) {
+    var keys = Object.keys(log);
+    if (keys.length <= 500) return;
+    keys.sort();
+    keys.slice(0, keys.length - 400).forEach(function (k) { delete log[k]; });
+  }
 
   /**
    * 所有宠物变更都走这里（纯函数：直接修改传入的 pet 对象）。
@@ -318,7 +427,56 @@
         pet.points -= food.price;
         pet.affection += food.gain;
         pet.fed += 1;
+        var fday = String(op.day || '').slice(0, 10) || todayStr();
+        if (pet.feedDay !== fday) { pet.feedDay = fday; pet.feedToday = 0; }
+        pet.feedToday = (pet.feedToday || 0) + 1;
         return { ok: true, code: 'ok', points: pet.points, gain: food.gain, item: food };
+      }
+      case 'daily': {
+        var day = /^\d{4}-\d{2}-\d{2}$/.test(String(op.date || '')) ? String(op.date) : todayStr();
+        if (!pet.daily || typeof pet.daily !== 'object' || pet.daily.date !== day) {
+          // 旧日期的操作迟到重放：只认当天，避免把每日状态倒回过去
+          if (pet.daily && pet.daily.date && day < pet.daily.date) {
+            return { ok: true, code: 'already', gained: 0, points: pet.points, affection: 0 };
+          }
+          pet.daily = freshDaily(day);
+        }
+        if (!pet.taskLog || typeof pet.taskLog !== 'object') pet.taskLog = {};
+        var plan = dailyPlan(day);
+        var who = op.who === 'b' ? 'b' : 'a';
+        var d = pet.daily;
+        if (!d.quiz) d.quiz = {};
+        if (!d.done) d.done = {};
+        var gainPts;
+        var gainTask;
+        var logKey;
+        if (op.kind === 'quiz') {
+          gainTask = 'quiz';
+          var answer = cleanAnswer(op.answer);
+          if (d.quiz[who]) return { ok: true, code: 'already', gained: 0, points: pet.points, affection: 0 };
+          if (!answer) return { ok: false, code: 'empty_answer' };
+          logKey = day + '|quiz|' + who;
+          if (pet.taskLog[logKey]) return { ok: true, code: 'already', gained: 0, points: pet.points, affection: 0 };
+          d.quiz[who] = { text: answer, at: Date.now() };
+          gainPts = plan.quiz.reward;
+        } else {
+          var taskKey = String(op.task || '');
+          var def = null;
+          plan.tasks.forEach(function (t) { if (t.key === taskKey) def = t; });
+          if (!def) return { ok: false, code: 'bad_task' };
+          gainTask = def.key;
+          if (d.done[def.key]) return { ok: true, code: 'already', gained: 0, points: pet.points, affection: 0 };
+          logKey = day + '|' + def.key + '|' + who;
+          if (pet.taskLog[logKey]) return { ok: true, code: 'already', gained: 0, points: pet.points, affection: 0 };
+          d.done[def.key] = { by: who, at: Date.now() };
+          gainPts = def.reward;
+        }
+        var gainAff = Math.max(1, Math.round(gainPts / 3));
+        pet.taskLog[logKey] = gainPts;
+        pruneTaskLog(pet.taskLog);
+        pet.points += gainPts;
+        pet.affection += gainAff;
+        return { ok: true, code: 'ok', gained: gainPts, affection: gainAff, points: pet.points, task: gainTask };
       }
       case 'play': {
         var day = String(op.day || '').slice(0, 10) || todayStr();
@@ -354,6 +512,26 @@
     local.owned.forEach(function (id) {
       if (remote.owned.indexOf(id) < 0) { remote.owned.push(id); changed = true; }
     });
+    // 每日任务已入账的积分也要保留（按天+任务+槽位去重）
+    Object.keys(local.taskLog).forEach(function (k) {
+      if (remote.taskLog[k]) return;
+      var pts = local.taskLog[k];
+      remote.taskLog[k] = pts;
+      remote.points += pts;
+      remote.affection += Math.max(1, Math.round(pts / 3));
+      changed = true;
+    });
+    if (local.daily && local.daily.date && remote.daily && remote.daily.date === local.daily.date) {
+      ['a', 'b'].forEach(function (who) {
+        if (!remote.daily.quiz[who] && local.daily.quiz[who]) {
+          remote.daily.quiz[who] = local.daily.quiz[who];
+          changed = true;
+        }
+      });
+      Object.keys(local.daily.done).forEach(function (k) {
+        if (!remote.daily.done[k]) { remote.daily.done[k] = local.daily.done[k]; changed = true; }
+      });
+    }
     if (!remote.species && local.species) {
       remote.species = local.species;
       remote.palette = local.palette;
@@ -896,6 +1074,12 @@
     SPECIES_META: SPECIES_META,
     SWEET_PROMPT: SWEET_PROMPT,
     PLAY_DAILY_LIMIT: PLAY_DAILY_LIMIT,
+    TASK_REWARD: TASK_REWARD,
+    DAILY_DEFS: DAILY_DEFS,
+    DAILY_QUIZ: DAILY_QUIZ,
+    dailyPlan: dailyPlan,
+    freshDaily: freshDaily,
+    normalizeDaily: normalizeDaily,
     byId: byId,
     speciesLabel: speciesLabel,
     paletteOf: paletteOf,
