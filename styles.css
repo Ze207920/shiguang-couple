@@ -827,7 +827,7 @@ svg { display: block; }
 .sweet-strip .sweet-strip-title { line-height: 1.5; }
 .sweet-strip > .btn-sm { margin-left: auto; }
 .sweet-gem {
-  display: inline-flex; align-items: center; gap: 3px; flex-shrink: 0;
+  display: inline-flex; align-items: center; gap: 3px; flex-shrink: 0; margin-left: auto;
   font-size: 10.5px; font-weight: 700; color: #B4573F; white-space: nowrap;
   background: rgba(255, 255, 255, 0.85); padding: 4px 8px; border-radius: 10px;
 }
