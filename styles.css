@@ -807,6 +807,57 @@ svg { display: block; }
   font-size: 12.5px; color: var(--text-body); line-height: 1.6;
 }
 
+/* ---------- 品质积分：回忆分档 / 判重提醒 / 共同珍藏 ---------- */
+.sweet-tier {
+  display: inline-block; margin-left: 6px; padding: 2px 8px; border-radius: 10px;
+  font-size: 10px; font-weight: 700; vertical-align: 1px;
+  background: #F3ECE4; color: #8A6E58;
+}
+.sweet-tier.is-treasure { background: linear-gradient(120deg, #FFE3C7, #FFD9D2); color: #B4573F; }
+.sweet-tier.is-keep { background: #FFEFE0; color: #B0733F; }
+.sweet-tier.is-dup { background: #EEEDEB; color: #8B8580; }
+.sweet-label-row { gap: 6px; align-items: center; flex-wrap: wrap; }
+.sweet-strip .sweet-tier { margin-left: 4px; }
+.sweet-strip.is-treasure {
+  background: linear-gradient(120deg, #FFF0DE, #FFE3E8);
+  box-shadow: 0 4px 14px rgba(226, 150, 120, 0.18);
+}
+.sweet-strip { flex-wrap: wrap; row-gap: 8px; }
+.sweet-strip .grow { flex: 1 1 150px; min-width: 0; }
+.sweet-strip .sweet-strip-title { line-height: 1.5; }
+.sweet-strip > .btn-sm { margin-left: auto; }
+.sweet-gem {
+  display: inline-flex; align-items: center; gap: 3px; flex-shrink: 0;
+  font-size: 10.5px; font-weight: 700; color: #B4573F; white-space: nowrap;
+  background: rgba(255, 255, 255, 0.85); padding: 4px 8px; border-radius: 10px;
+}
+.sweet-gem svg { width: 11px; height: 11px; }
+.sweet-strip .btn-sm { flex-shrink: 0; }
+.sweet-note {
+  width: 100%; font-size: 11px; line-height: 1.55; color: #8A5F45;
+  background: #FFF6EC; border-radius: 12px; padding: 8px 10px;
+}
+.sweet-note.is-warn { background: #F6F2EE; color: #7C6E63; }
+.dup-warn {
+  display: flex; flex-direction: column; gap: 6px;
+  background: #FFF6EA; border: 1px solid #F3D9BE; border-radius: 14px; padding: 10px 12px;
+}
+.dup-warn-title { font-size: 12.5px; font-weight: 700; color: #9A5B32; line-height: 1.5; }
+.dup-warn .hint { line-height: 1.55; }
+.dup-warn-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 2px; }
+.tile-thumb { position: relative; }
+.tile-sweet {
+  position: absolute; top: 6px; left: 6px; max-width: calc(100% - 12px);
+  display: inline-flex; align-items: center; gap: 3px;
+  font-size: 9.5px; font-weight: 700; line-height: 1; color: #A2543F;
+  background: rgba(255, 244, 236, 0.94); padding: 4px 7px; border-radius: 9px;
+  box-shadow: 0 2px 6px rgba(160, 100, 70, 0.14);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.tile-sweet svg { width: 10px; height: 10px; flex-shrink: 0; }
+.tile-sweet.is-treasure { background: linear-gradient(120deg, #FFE7CB, #FFD9DC); color: #B4573F; }
+.tile-sweet.is-casual { background: rgba(246, 243, 239, 0.94); color: #8B8580; box-shadow: none; }
+
 @media (min-width: 1024px) {
   .pet-bubble { top: 80px; left: 16px; }
   .shop-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
