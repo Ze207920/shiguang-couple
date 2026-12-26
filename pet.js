@@ -1,6 +1,8 @@
 /* 拾光 · 养宠模块（纯前端，无依赖）
- * 宠物：小狗 / 小猫；积分来自「上传回忆 → AI 甜蜜指数」；
- * 积分可兑换服装与道具，宠物状态由 app.js 与云端房间同步。
+ * 宠物：小狗 / 小猫；两种货币：
+ *  - 甜蜜积分（零花）：回忆首次入账、每日任务 → 换零食和玩具
+ *  - 珍藏值（只涨不花）：用心的回忆 + 对方点「我也记得」→ 达到门槛解锁服装与房间摆设
+ * 宠物状态由 app.js 与云端房间同步。
  * 本文件同时包含：图鉴 / 等级 / 积分与亲密度规则 / 本地兜底甜蜜评估 / SVG 美术。
  */
 (function (global) {
@@ -10,26 +12,26 @@
    * 一、图鉴与数值规则
    * ============================================================ */
   var CATALOG = [
-    // ---- 服装（永久拥有，可穿戴，每个部位一件） ----
-    { id: 'beret',      name: '莓果贝雷帽',     cat: 'cloth', kind: 'wear',  slot: 'hat',   price: 60,  desc: '软乎乎的莓果色，戴上就是文艺小狗小猫' },
-    { id: 'bowtie',     name: '珊瑚小领结',     cat: 'cloth', kind: 'wear',  slot: 'neck',  price: 50,  desc: '正式场合也要可可爱爱' },
-    { id: 'scarf',      name: '芥末黄针织围巾', cat: 'cloth', kind: 'wear',  slot: 'neck',  price: 80,  desc: '一圈暖意，像被好好抱住' },
-    { id: 'glasses',    name: '金丝圆框眼镜',   cat: 'cloth', kind: 'wear',  slot: 'face',  price: 70,  desc: '斯文气质拉满，一看就很聪明' },
-    { id: 'flower',     name: '雏菊花环',       cat: 'cloth', kind: 'wear',  slot: 'hat',   price: 100, desc: '春日限定，每一步都带着花香' },
-    { id: 'headphones', name: '雾霾蓝耳机',     cat: 'cloth', kind: 'wear',  slot: 'hat',   price: 130, desc: '一起听歌，一起发呆' },
-    { id: 'cape',       name: '星月小披风',     cat: 'cloth', kind: 'wear',  slot: 'body',  price: 150, desc: '披上星星，做你们的守护小英雄' },
-    // ---- 道具：食物（消耗品，喂食加亲密度） ----
+    // ---- 服装（用珍藏值解锁，永久拥有，可穿戴，每个部位一件） ----
+    { id: 'bowtie',     name: '珊瑚小领结',     cat: 'cloth', kind: 'wear',  slot: 'neck',  charm: 12, desc: '正式场合也要可可爱爱' },
+    { id: 'beret',      name: '莓果贝雷帽',     cat: 'cloth', kind: 'wear',  slot: 'hat',   charm: 16, desc: '软乎乎的莓果色，戴上就是文艺小狗小猫' },
+    { id: 'glasses',    name: '金丝圆框眼镜',   cat: 'cloth', kind: 'wear',  slot: 'face',  charm: 24, desc: '斯文气质拉满，一看就很聪明' },
+    { id: 'scarf',      name: '芥末黄针织围巾', cat: 'cloth', kind: 'wear',  slot: 'neck',  charm: 34, desc: '一圈暖意，像被好好抱住' },
+    { id: 'flower',     name: '雏菊花环',       cat: 'cloth', kind: 'wear',  slot: 'hat',   charm: 40, desc: '春日限定，每一步都带着花香' },
+    { id: 'headphones', name: '雾霾蓝耳机',     cat: 'cloth', kind: 'wear',  slot: 'hat',   charm: 66, desc: '一起听歌，一起发呆' },
+    { id: 'cape',       name: '星月小披风',     cat: 'cloth', kind: 'wear',  slot: 'body',  charm: 80, desc: '披上星星，做你们的守护小英雄' },
+    // ---- 道具：食物（零花积分兑换，消耗品，喂食加亲密度） ----
     { id: 'cookie',     name: '肉肉小饼干',     cat: 'prop',  kind: 'food',  slot: '',      price: 15,  gain: 6,  desc: '一口一个，亲密度 +6' },
     { id: 'cake',       name: '草莓小蛋糕',     cat: 'prop',  kind: 'food',  slot: '',      price: 35,  gain: 16, desc: '甜甜的奶油，亲密度 +16' },
-    // ---- 道具：玩具（放在宠物身边） ----
+    // ---- 道具：玩具（零花积分兑换，放在宠物身边） ----
     { id: 'ball',       name: '弹力小球',       cat: 'prop',  kind: 'toy',   slot: 'toy',   price: 30,  desc: '最爱的追球游戏' },
     { id: 'yarn',       name: '毛线球',         cat: 'prop',  kind: 'toy',   slot: 'toy',   price: 40,  desc: '滚来滚去，能玩一整天' },
     { id: 'duck',       name: '小黄鸭',         cat: 'prop',  kind: 'toy',   slot: 'toy',   price: 50,  desc: '嘎嘎，洗澡也要带上它' },
-    // ---- 道具：房间摆设（摆在家里） ----
-    { id: 'rug',        name: '奶油格子毯',     cat: 'prop',  kind: 'decor', slot: 'decor', price: 70,  desc: '铺在脚下，软软的' },
-    { id: 'plant',      name: '龟背竹盆栽',     cat: 'prop',  kind: 'decor', slot: 'decor', price: 90,  desc: '给小家伙的房间添一点绿' },
-    { id: 'bed',        name: '云朵小窝',       cat: 'prop',  kind: 'decor', slot: 'decor', price: 110, desc: '像睡在一朵云上' },
-    { id: 'lamp',       name: '暖光落地灯',     cat: 'prop',  kind: 'decor', slot: 'decor', price: 120, desc: '傍晚亮起一盏暖黄' }
+    // ---- 道具：房间摆设（用珍藏值解锁，摆在家里） ----
+    { id: 'rug',        name: '奶油格子毯',     cat: 'prop',  kind: 'decor', slot: 'decor', charm: 20, desc: '铺在脚下，软软的' },
+    { id: 'plant',      name: '龟背竹盆栽',     cat: 'prop',  kind: 'decor', slot: 'decor', charm: 28, desc: '给小家伙的房间添一点绿' },
+    { id: 'bed',        name: '云朵小窝',       cat: 'prop',  kind: 'decor', slot: 'decor', charm: 48, desc: '像睡在一朵云上' },
+    { id: 'lamp',       name: '暖光落地灯',     cat: 'prop',  kind: 'decor', slot: 'decor', charm: 56, desc: '傍晚亮起一盏暖黄' }
   ];
 
   var BY_ID = {};
@@ -116,6 +118,12 @@
    * 记录无门槛：随手记永远能存；积分有稀缺：只有具体、独特、有情感的回忆才值钱。
    * pre  = 2（象征分）+ round((质量分×0.3 + 照片加分) × 当日递减系数)
    * bonus= 被对方点「我也记得」后补发（升为共同珍藏），随手记/似曾相识没有 bonus
+   *
+   * 分层货币（珍藏值）：只涨不花，达到门槛永久解锁服装与房间摆设。
+   *  - 小珍藏 keep      ：2 + round(质量分 × 0.06)      （约 5-6）
+   *  - 珍藏 treasure    ：6 + round(质量分 × 0.08)      （约 12-14）
+   *  - 对方「我也记得」  ：4 + round(质量分 × 0.05)      （约 7-9）
+   *  - 随手记 / 似曾相识 / 当天第 4 条：0（不可刷）
    */
   var SWEET_RULES = {
     base: 2,
@@ -129,8 +137,66 @@
     bonusRate: 0.6,
     bonusMin: 3,
     tierKeep: 48,
-    tierTreasure: 72
+    tierTreasure: 72,
+    charm: { keepBase: 2, keepRate: 0.06, treasureBase: 6, treasureRate: 0.08, resBase: 4, resRate: 0.05 }
   };
+
+  function clampQ(v) {
+    var n = Number(v);
+    if (!isFinite(n)) return 0;
+    return Math.max(0, Math.min(100, Math.round(n)));
+  }
+
+  /** 单条回忆的珍藏值：quality 0-100，tier 见 sweetTier，resonated=是否已被对方回应 */
+  function charmFor(quality, tier, resonated) {
+    var q = clampQ(quality);
+    var t = tier || sweetTier(q);
+    if (t === 'casual' || t === 'dup') return 0;
+    var c = SWEET_RULES.charm;
+    var base = t === 'treasure'
+      ? c.treasureBase + Math.round(q * c.treasureRate)
+      : c.keepBase + Math.round(q * c.keepRate);
+    var bonus = resonated ? (c.resBase + Math.round(q * c.resRate)) : 0;
+    return base + bonus;
+  }
+
+  /** 从回忆的 sweet 记录推算它应得的珍藏值（兼容没有存 quality/tier/charm 的旧回忆） */
+  function charmOfSweet(sw) {
+    if (!sw || typeof sw !== 'object') return 0;
+    var q = Number(sw.quality) > 0 ? Number(sw.quality) : (Number(sw.score) || 0);
+    var tier = sw.tier || sweetTier(q);
+    if (tier === 'casual' || tier === 'dup') return 0;
+    if (Number(sw.coef) === 0) return 0;
+    return charmFor(q, tier, !!sw.resonance);
+  }
+
+  /** 把达到珍藏值门槛的服装 / 摆设加入 owned；返回本次新解锁的 id 列表 */
+  function ensureUnlocked(pet) {
+    var added = [];
+    if (!pet || !Array.isArray(pet.owned)) return added;
+    var charm = Math.max(0, Math.floor(Number(pet.charm) || 0));
+    CATALOG.forEach(function (it) {
+      if (!it.charm) return;
+      if (charm >= it.charm && pet.owned.indexOf(it.id) < 0) {
+        pet.owned.push(it.id);
+        added.push(it.id);
+      }
+    });
+    return added;
+  }
+
+  /** 下一件还差多少珍藏值能解锁；全部解锁或没有待解锁时返回 null */
+  function nextUnlock(pet) {
+    if (!pet) return null;
+    var charm = Math.max(0, Math.floor(Number(pet.charm) || 0));
+    var best = null;
+    CATALOG.forEach(function (it) {
+      if (!it.charm) return;
+      if (pet.owned && pet.owned.indexOf(it.id) >= 0) return;
+      if (!best || it.charm < best.item.charm) best = { item: it, remain: Math.max(0, it.charm - charm) };
+    });
+    return best;
+  }
 
   function sweetTier(q) {
     var v = Math.max(0, Math.min(100, Number(q) || 0));
@@ -156,12 +222,19 @@
     var tier = sweetTier(q);
     var photoBonus = photos <= 0 ? 0 : Math.min(SWEET_RULES.photoCap, SWEET_RULES.photo1 + (photos >= 3 ? SWEET_RULES.photo3 : 0));
     if (dup >= SWEET_RULES.dupLimit) {
-      return { tier: 'dup', quality: q, dup: dup, coef: 0, photoBonus: 0, qualityPts: 0, pre: SWEET_RULES.dupBase, bonus: 0, full: SWEET_RULES.dupBase };
+      return { tier: 'dup', quality: q, dup: dup, coef: 0, photoBonus: 0, qualityPts: 0, pre: SWEET_RULES.dupBase, bonus: 0, full: SWEET_RULES.dupBase, charm: 0, charmFull: 0, charmBonus: 0 };
     }
     var qualityPts = Math.round(q * SWEET_RULES.qRate);
     var pre = SWEET_RULES.base + Math.round((qualityPts + photoBonus) * coef);
     var bonus = tier === 'casual' ? 0 : Math.max(SWEET_RULES.bonusMin, Math.round(pre * SWEET_RULES.bonusRate));
-    return { tier: tier, quality: q, dup: dup, coef: coef, photoBonus: photoBonus, qualityPts: qualityPts, pre: pre, bonus: bonus, full: pre + bonus };
+    var charmOn = coef > 0 && tier !== 'casual';
+    var charmPre = charmOn ? charmFor(q, tier, false) : 0;
+    var charmFull = charmOn ? charmFor(q, tier, true) : 0;
+    return {
+      tier: tier, quality: q, dup: dup, coef: coef, photoBonus: photoBonus, qualityPts: qualityPts,
+      pre: pre, bonus: bonus, full: pre + bonus,
+      charm: charmPre, charmFull: charmFull, charmBonus: charmFull - charmPre
+    };
   }
 
   // 兼容旧签名：仅按质量分/照片估算首次入账分
@@ -316,8 +389,8 @@
 
   function freshPet() {
     return {
-      species: '', palette: 0, name: '', points: 0, affection: 0,
-      owned: [], equipped: {}, scored: {}, fed: 0, plays: 0, playDay: '',
+      species: '', palette: 0, name: '', points: 0, charm: 0, affection: 0,
+      owned: [], equipped: {}, scored: {}, charms: {}, fed: 0, plays: 0, playDay: '',
       feedDay: '', feedToday: 0, daily: freshDaily(''), taskLog: {},
       createdAt: 0
     };
@@ -338,6 +411,7 @@
     out.palette = intIn(raw.palette, 0, 2, 0);
     out.name = normalizeName(raw.name);
     out.points = intIn(raw.points, 0, 100000000, 0);
+    out.charm = intIn(raw.charm, 0, 100000, 0);
     out.affection = intIn(raw.affection, 0, 100000000, 0);
     out.fed = intIn(raw.fed, 0, 1000000, 0);
     out.plays = intIn(raw.plays, 0, 1000, 0);
@@ -358,6 +432,17 @@
       });
     }
     out.taskLog = log;
+    var charms = {};
+    var charmCount = 0;
+    if (raw.charms && typeof raw.charms === 'object') {
+      Object.keys(raw.charms).forEach(function (k) {
+        if (charmCount >= 4000) return;
+        if (!/^[A-Za-z0-9_-]{1,64}$/.test(k)) return;
+        var ch = intIn(raw.charms[k], 0, 60, 0);
+        if (ch > 0) { charms[k] = ch; charmCount += 1; }
+      });
+    }
+    out.charms = charms;
     var owned = [];
     if (Array.isArray(raw.owned)) {
       raw.owned.forEach(function (id) {
@@ -366,13 +451,15 @@
       });
     }
     out.owned = owned;
+    // 珍藏值达到门槛的服装 / 摆设自动补进 owned（只涨不花，旧数据也适用）
+    ensureUnlocked(out);
     var eq = {};
     if (raw.equipped && typeof raw.equipped === 'object') {
       var slots = WEAR_SLOTS.concat(PROP_SLOTS);
       slots.forEach(function (slot) {
         var id = raw.equipped[slot];
         var it = BY_ID[id];
-        if (it && it.slot === slot && owned.indexOf(id) >= 0) eq[slot] = id;
+        if (it && it.slot === slot && out.owned.indexOf(id) >= 0) eq[slot] = id;
       });
     }
     out.equipped = eq;
@@ -392,8 +479,8 @@
 
   function hasData(p) {
     if (!p) return false;
-    return !!(p.species || p.points > 0 || p.affection > 0 || (p.owned && p.owned.length) ||
-      (p.scored && Object.keys(p.scored).length));
+    return !!(p.species || p.points > 0 || p.charm > 0 || p.affection > 0 || (p.owned && p.owned.length) ||
+      (p.scored && Object.keys(p.scored).length) || (p.charms && Object.keys(p.charms).length));
   }
 
   function todayStr() {
@@ -519,26 +606,43 @@
         return { ok: true, code: 'ok', name: rn };
       }
       case 'earn': {
-        // points 表示「这条回忆累计应得的积分」（首次入账 pre；被回应后传 full 补发差额）
+        // points / charm 都是「这条回忆累计应得的数量」：首次入账传 pre / 小珍藏值，
+        // 被对方点「我也记得」后传 full / 共同珍藏值补发差额（幂等，可安全重放）
         var memId = String(op.memId || '');
         if (!/^[A-Za-z0-9_-]{1,64}$/.test(memId)) return { ok: false, code: 'bad_mem' };
-        var target = intIn(op.points, 1, 200, 0);
-        if (!target) return { ok: false, code: 'bad_points' };
+        var target = intIn(op.points, 0, 200, 0);
+        var charmTarget = intIn(op.charm, 0, 60, 0);
+        if (!target && !charmTarget) return { ok: false, code: 'bad_points' };
+        if (!pet.charms || typeof pet.charms !== 'object') pet.charms = {};
         var prev = intIn(pet.scored[memId], 0, 200, 0);
-        if (prev >= target) {
-          return { ok: true, code: 'already', gained: 0, affection: 0, points: pet.points };
+        var prevCharm = intIn(pet.charms[memId], 0, 60, 0);
+        var nextPts = Math.max(prev, target);
+        var nextCharm = Math.max(prevCharm, charmTarget);
+        if (nextPts === prev && nextCharm === prevCharm) {
+          return { ok: true, code: 'already', gained: 0, charmGained: 0, unlocked: [], affection: 0, points: pet.points, charm: pet.charm };
         }
-        var pts = target - prev;
-        pet.scored[memId] = target;
-        pet.points += pts;
-        var aff = prev > 0 ? Math.max(1, Math.round(pts / 4)) : Math.max(2, Math.round(pts / 4));
-        pet.affection += aff;
-        return { ok: true, code: 'ok', gained: pts, affection: aff, points: pet.points };
+        var pts = nextPts - prev;
+        var ch = nextCharm - prevCharm;
+        var aff = 0;
+        if (pts > 0) {
+          pet.scored[memId] = nextPts;
+          pet.points += pts;
+          aff = prev > 0 ? Math.max(1, Math.round(pts / 4)) : Math.max(2, Math.round(pts / 4));
+          pet.affection += aff;
+        }
+        var unlocked = [];
+        if (ch > 0) {
+          pet.charms[memId] = nextCharm;
+          pet.charm = Math.max(0, Math.floor(Number(pet.charm) || 0)) + ch;
+          unlocked = ensureUnlocked(pet);
+        }
+        return { ok: true, code: 'ok', gained: pts, charmGained: ch, unlocked: unlocked, affection: aff, points: pet.points, charm: pet.charm };
       }
       case 'buy': {
         var item = BY_ID[op.itemId];
         if (!item) return { ok: false, code: 'unknown_item' };
-        if (item.kind === 'food') return { ok: false, code: 'bad_item' };
+        if (item.charm) return { ok: false, code: 'charm_only', item: item };
+        if (item.kind !== 'toy') return { ok: false, code: 'bad_item' };
         if (pet.owned.indexOf(item.id) >= 0) return { ok: false, code: 'owned' };
         if (pet.points < item.price) return { ok: false, code: 'not_enough', need: item.price - pet.points };
         pet.points -= item.price;
@@ -670,6 +774,20 @@
     local.owned.forEach(function (id) {
       if (remote.owned.indexOf(id) < 0) { remote.owned.push(id); changed = true; }
     });
+    // 珍藏值：与积分一样按回忆取最大值合并（只涨不花）
+    if (!remote.charms || typeof remote.charms !== 'object') remote.charms = {};
+    if (!local.charms || typeof local.charms !== 'object') local.charms = {};
+    Object.keys(local.charms).forEach(function (memId) {
+      var lv = local.charms[memId] || 0;
+      var rv = remote.charms[memId] || 0;
+      if (lv > rv) {
+        remote.charms[memId] = lv;
+        remote.charm = Math.max(0, Math.floor(Number(remote.charm) || 0)) + (lv - rv);
+        changed = true;
+      }
+    });
+    if (local.charm > remote.charm) { remote.charm = local.charm; changed = true; }
+    if (ensureUnlocked(remote).length) changed = true;
     // 每日任务已入账的积分也要保留（按天+任务+槽位去重）
     Object.keys(local.taskLog).forEach(function (k) {
       if (remote.taskLog[k]) return;
@@ -1251,6 +1369,10 @@
     sweetPlan: sweetPlan,
     sweetTier: sweetTier,
     tierLabel: tierLabel,
+    charmFor: charmFor,
+    charmOfSweet: charmOfSweet,
+    ensureUnlocked: ensureUnlocked,
+    nextUnlock: nextUnlock,
     findSimilar: findSimilar,
     simOf: simOf,
     sweetLabelOf: sweetLabelOf,
