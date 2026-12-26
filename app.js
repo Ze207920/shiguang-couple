@@ -242,7 +242,8 @@
     sweet: null,
     petSay: null,
     petAnim: '',
-    renameDraft: null
+    renameDraft: null,
+    quiz: null
   };
 
   function saveState() {
@@ -556,9 +557,18 @@
     return !!(PET && PET.hasData(state.pet));
   }
 
+  function petResolveOp(op) {
+    if (op && op.t === 'daily' && op.who === 'me') {
+      var cp = Object.assign({}, op);
+      cp.who = state.live.slot === 'b' ? 'b' : 'a';
+      return cp;
+    }
+    return op;
+  }
+
   function petCommit(op) {
     if (!PET) return { ok: false, code: 'no_pet' };
-    var res = PET.reducePet(state.pet, op);
+    var res = PET.reducePet(state.pet, petResolveOp(op));
     if (!res.ok) return res;
     state.petMeta.queue.push(op);
     if (state.petMeta.queue.length > 200) {
@@ -582,6 +592,11 @@
     }
     if (!meta.queue.length && meta.synced) return;
     petFlushing = true;
+    if (state.live.slot === 'a' || state.live.slot === 'b') {
+      meta.queue.forEach(function (q) {
+        if (q && q.t === 'daily' && q.who === 'me') q.who = state.live.slot;
+      });
+    }
     liveRpc('live_pet_save', {
       p_code: state.live.code,
       p_token: state.live.token,
@@ -595,7 +610,7 @@
         meta.synced = true;
         saveState();
         updatePetLiveHint();
-        if (ui.tab === 'pet' && !ui.modal) renderAll();
+        if ((ui.tab === 'pet' || ui.tab === 'today') && !ui.modal) renderAll();
         return;
       }
       if (res && res.reason === 'conflict' && res.pet !== undefined && attempt < 4) {
@@ -614,7 +629,7 @@
         meta.synced = false;
         saveState();
         if (failCode) toast(petErrText(failCode), 3200);
-        if (ui.tab === 'pet' && !ui.modal) renderAll();
+        if ((ui.tab === 'pet' || ui.tab === 'today') && !ui.modal) renderAll();
         petFlush(attempt + 1);
         return;
       }
@@ -697,7 +712,7 @@
         state.pet = remote || PET.freshPet();
         state.petMeta.synced = true;
         saveState();
-        if (ui.tab === 'pet' && !ui.modal) renderAll();
+        if ((ui.tab === 'pet' || ui.tab === 'today') && !ui.modal) renderAll();
         return;
       }
       if (!remote && PET.hasData(state.pet) && !state.petMeta.synced) {
@@ -1594,6 +1609,191 @@
       '</div>';
   }
 
+  /* ---------- 每日甜蜜任务 ---------- */
+  function dateOfTs(ts) {
+    var d = new Date(Number(ts) || 0);
+    function p(n) { return n < 10 ? '0' + n : String(n); }
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+  }
+
+  function mySlot() {
+    return state.live.slot === 'b' ? 'b' : 'a';
+  }
+
+  function dailyAutoDone(key) {
+    var today = PET ? PET.todayStr() : '';
+    if (!today) return false;
+    if (key === 'mem') {
+      return state.memories.some(function (m) {
+        return m && !/^demo-/.test(String(m.id || '')) && m.createdAt && dateOfTs(m.createdAt) === today;
+      });
+    }
+    if (key === 'sweet') {
+      return state.memories.some(function (m) {
+        return m && m.sweet && m.sweet.at && dateOfTs(m.sweet.at) === today;
+      });
+    }
+    if (key === 'touch') return state.pet.playDay === today && (state.pet.plays || 0) >= 3;
+    if (key === 'feed') return state.pet.feedDay === today && (state.pet.feedToday || 0) >= 1;
+    return false;
+  }
+
+  function dailyStatus() {
+    if (!PET) return null;
+    var today = PET.todayStr();
+    var plan = PET.dailyPlan(today);
+    var d = (state.pet.daily && state.pet.daily.date === today) ? state.pet.daily : { quiz: {}, done: {} };
+    var mine = mySlot();
+    var other = mine === 'a' ? 'b' : 'a';
+    var quizMine = (d.quiz && d.quiz[mine]) ? d.quiz[mine] : null;
+    var quizOther = (d.quiz && d.quiz[other]) ? d.quiz[other] : null;
+    var log = state.pet.taskLog || {};
+    var quizDone = !!quizMine || !!log[today + '|quiz|' + mine];
+    var tasks = plan.tasks.map(function (def) {
+      var claimed = !!(d.done && d.done[def.key]) ||
+        !!log[today + '|' + def.key + '|a'] || !!log[today + '|' + def.key + '|b'];
+      var ready = !claimed && dailyAutoDone(def.key);
+      return { def: def, claimed: claimed, ready: ready };
+    });
+    var earned = 0;
+    Object.keys(log).forEach(function (k) {
+      if (k.indexOf(today + '|') === 0) earned += (Number(log[k]) || 0);
+    });
+    var claimedCount = 0;
+    tasks.forEach(function (t) { if (t.claimed) claimedCount += 1; });
+    return {
+      today: today, plan: plan, quizMine: quizMine, quizOther: quizOther, quizDone: quizDone,
+      tasks: tasks, earned: earned, claimedCount: claimedCount,
+      doneCount: claimedCount + (quizDone ? 1 : 0), total: 1 + tasks.length
+    };
+  }
+
+  function renderDailyCard() {
+    if (!PET) return '';
+    var s = dailyStatus();
+    var allDone = s.doneCount >= s.total;
+    var rows = '';
+    rows += '<div class="daily-row' + (s.quizDone ? ' is-done' : '') + '">' +
+      '<span class="daily-ic">' + ICONS.heart + '</span>' +
+      '<span class="daily-main"><span class="daily-title">每日一问 · 和 TA 交换答案</span>' +
+      '<span class="daily-q">' + esc(s.plan.quiz.q) + '</span>';
+    if (s.quizMine) {
+      rows += '<span class="daily-mine">我：' + esc(s.quizMine.text) + '</span>';
+      if (s.quizOther) rows += '<span class="daily-mine is-other">TA：' + esc(s.quizOther.text) + '</span>';
+      else rows += '<span class="daily-wait">TA 的回答会在提交后出现在这里</span>';
+    } else if (s.quizDone) {
+      rows += '<span class="daily-wait">今天已经回答过啦，明天再来～</span>';
+    } else if (s.quizOther) {
+      rows += '<span class="daily-wait">TA 已经回答啦，换你来答就能看到</span>';
+    }
+    rows += '</span>';
+    if (s.quizDone) {
+      rows += '<span class="daily-state is-got">' + ICONS.check + ' +' + PET.TASK_REWARD.quiz + '</span>';
+    } else {
+      rows += '<button type="button" class="daily-btn" data-action="quiz-open">去回答 +' + PET.TASK_REWARD.quiz + '</button>';
+    }
+    rows += '</div>';
+    s.tasks.forEach(function (t) {
+      var d = t.def;
+      var right;
+      if (t.claimed) {
+        right = '<span class="daily-state is-got">' + ICONS.check + ' +' + d.reward + '</span>';
+      } else if (t.ready) {
+        right = '<button type="button" class="daily-btn is-claim" data-action="daily-claim" data-task="' + d.key + '">领取 +' + d.reward + '</button>';
+      } else {
+        right = '<button type="button" class="daily-btn is-go" data-action="daily-go" data-go="' + d.go + '">' + esc(d.cta) + '</button>';
+      }
+      rows += '<div class="daily-row' + (t.claimed ? ' is-done' : '') + '">' +
+        '<span class="daily-ic">' + ICONS[d.ic] + '</span>' +
+        '<span class="daily-main"><span class="daily-title">' + esc(d.title) + '</span>' +
+        '<span class="daily-desc">' + (t.claimed ? '今日已完成，积分已入账' : esc(d.desc) + ' · 完成 +' + d.reward + ' 积分') + '</span></span>' +
+        right + '</div>';
+    });
+    return '<div class="card daily-card" id="dailyCard">' +
+      '<div class="row-between daily-head">' +
+      '<div><div class="rel-name">每日甜蜜任务</div>' +
+      '<div class="hint">' + (allDone ? '今天的三件小事都完成啦，明天再来～' : '和 TA 一起完成，积分直接入账到宠物小金库') + '</div></div>' +
+      '<div class="daily-badge"><span class="daily-prog">' + s.doneCount + '/' + s.total + '</span>' +
+      (s.earned ? '<span class="daily-earned">' + ICONS.coin + '+' + s.earned + '</span>' : '') + '</div></div>' +
+      '<div class="daily-list">' + rows + '</div>' +
+      '<div class="daily-foot">' + ICONS.paw + '<span>' +
+      (state.pet.species
+        ? '积分已存入 ' + esc(state.pet.name || '小家伙') + ' 的小金库 · 现有 ' + state.pet.points + ' 分'
+        : '所得积分会先存进宠物小金库，领养后就能用来换装') +
+      '</span><button type="button" class="pet-link" data-action="go-pet">去看宠物</button></div>' +
+      '</div>';
+  }
+
+  function openQuizModal() {
+    if (!PET) return;
+    var s = dailyStatus();
+    if (s.quizDone) { toast('今天已经回答过啦，明天再来～'); return; }
+    ui.quiz = { answer: '' };
+    openModal(
+      '<div class="modal" role="dialog" aria-modal="true" aria-labelledby="quizTitle">' +
+      '<span class="tag-pill" style="align-self:flex-start">每日一问 · +' + PET.TASK_REWARD.quiz + ' 积分</span>' +
+      '<h2 class="modal-title" id="quizTitle">' + esc(s.plan.quiz.q) + '</h2>' +
+      (s.quizOther
+        ? '<div class="daily-other-answer"><div class="hint">TA 已经回答</div><div>「' + esc(s.quizOther.text) + '」</div></div>'
+        : '') +
+      '<div><label class="field-label" for="quizInput">你的回答（最多 80 字）</label>' +
+      '<textarea id="quizInput" class="field-textarea" data-quiz-field="answer" maxlength="80" placeholder="写下此刻最真实的想法…"></textarea></div>' +
+      '<button type="button" class="btn btn-primary" data-action="quiz-submit">提交回答 · +' + PET.TASK_REWARD.quiz + ' 积分</button>' +
+      '<button type="button" class="btn btn-secondary" data-action="modal-close">再想想</button>' +
+      '<div class="modal-footnote">提交后 TA 打开就能看到你的答案 · 积分会存入宠物小金库</div>' +
+      '</div>'
+    );
+    var el = document.getElementById('quizInput');
+    if (el) { try { el.focus(); } catch (_) {} }
+  }
+
+  function submitQuiz() {
+    if (!PET) return;
+    var s = dailyStatus();
+    if (s.quizDone) { closeModal(); toast('今天已经回答过啦'); return; }
+    var text = String((ui.quiz && ui.quiz.answer) || '').replace(/\s+/g, ' ').trim();
+    if (!text) { toast('先写一句你的回答吧'); return; }
+    var res = petCommit({ t: 'daily', kind: 'quiz', date: s.today, who: 'me', answer: text });
+    if (!res.ok) { toast(petErrText(res.code), 2800); return; }
+    closeModal();
+    renderAll();
+    if (res.code === 'already') { toast('今天已经回答过啦'); return; }
+    toast('回答已记下，+' + (res.gained || 0) + ' 积分入账 · 亲密度 +' + (res.affection || 0), 3200);
+    burstHeartsById('dailyCard', 4);
+  }
+
+  function claimDailyTask(key) {
+    if (!PET) return;
+    var s = dailyStatus();
+    var hit = null;
+    s.tasks.forEach(function (t) { if (t.def.key === key) hit = t; });
+    if (!hit) return;
+    if (hit.claimed) { toast('这个任务今天已经领过积分啦'); return; }
+    if (!dailyAutoDone(key)) { toast('还没完成这个任务哦'); return; }
+    var res = petCommit({ t: 'daily', kind: 'claim', task: key, date: s.today, who: 'me' });
+    if (!res.ok) { toast(petErrText(res.code), 2800); return; }
+    renderAll();
+    if (res.code === 'already') { toast('这个任务今天已经领过积分啦'); return; }
+    toast('任务完成！+' + (res.gained || 0) + ' 积分已入账 · 亲密度 +' + (res.affection || 0), 3200);
+    burstHeartsById('dailyCard', 4);
+  }
+
+  function dailyGo(go) {
+    if (go === 'mem') { openEditModal('', 'photo'); return; }
+    if (go === 'sweet') { ui.tab = 'memories'; renderAll(); return; }
+    if (go === 'touch') { ui.tab = 'pet'; ui.adoptEditing = false; renderAll(); return; }
+    if (go === 'feed') {
+      ui.tab = 'pet';
+      ui.adoptEditing = false;
+      if (state.pet.species) ui.shopTab = 'prop';
+      renderAll();
+      var card = document.getElementById('shopCard');
+      if (card && card.scrollIntoView) {
+        try { card.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (_) { card.scrollIntoView(); }
+      }
+    }
+  }
+
   /* ---------- 渲染：今天 ---------- */
   function renderToday() {
     var p = state.profile;
@@ -1627,6 +1827,8 @@
       '</div><div class="hint">选好后自动同步给对方，无需手动发送</div></div>' +
 
       renderTodayPair() +
+
+      renderDailyCard() +
 
       '<button type="button" class="btn btn-primary" data-action="go-calm">' + ICONS.drop + '有点上头，先冷静一下</button>';
 
@@ -1930,7 +2132,7 @@
       '<div class="sub-text">· 绑定对象码请只发给信任的人</div></div>' +
       '<div class="card" style="border:1px solid var(--line);box-shadow:none">' +
       '<div class="rel-name" style="margin-bottom:6px">关于此网页版</div>' +
-      '<div class="hint" style="line-height:1.8">当前为云端实时同步版：两人使用同一绑定对象码后，今日状态、共同回忆与养宠进度自动同步；上传回忆后由 AI 评估甜蜜指数并奖励积分，可在甜蜜小店兑换服装与道具；冷静页语气识别优先使用云端大模型，异常时自动回退本地关键词规则；未接入账号登录与消息推送。</div></div>' +
+      '<div class="hint" style="line-height:1.8">当前为云端实时同步版：两人使用同一绑定对象码后，今日状态、共同回忆与养宠进度自动同步；「今天」页有每日甜蜜任务，每日一问、存回忆、陪宠物等小任务完成后积分直接入账；上传回忆后由 AI 评估甜蜜指数并奖励积分，可在甜蜜小店兑换服装与道具；冷静页语气识别优先使用云端大模型，异常时自动回退本地关键词规则；未接入账号登录与消息推送。</div></div>' +
       '</div>';
   }
 
@@ -1958,6 +2160,7 @@
     ui.bindDraft = null;
     ui.sweet = null;
     ui.renameDraft = null;
+    ui.quiz = null;
   }
 
   function openMemoryRemind(memory) {
@@ -2297,7 +2500,7 @@
     resetPetAnim(900);
     if (res.code === 'exists') {
       toast('已经同步到你们一起养的小宠物啦', 3200);
-      petPull().then(function () { if (ui.tab === 'pet' && !ui.modal) renderAll(); });
+      petPull().then(function () { if ((ui.tab === 'pet' || ui.tab === 'today') && !ui.modal) renderAll(); });
     } else if (editing) {
       toast('已经换成 ' + (state.pet.name || name) + '，积分和物品都在', 3200);
     } else {
@@ -2452,6 +2655,10 @@
         break;
       }
       case 'shop-item': handleShopItem(target.getAttribute('data-id')); break;
+      case 'quiz-open': openQuizModal(); break;
+      case 'quiz-submit': submitQuiz(); break;
+      case 'daily-claim': claimDailyTask(target.getAttribute('data-task')); break;
+      case 'daily-go': dailyGo(target.getAttribute('data-go')); break;
       case 'pet-touch': petTouch(); break;
       case 'pet-rename': openRenameModal(); break;
       case 'rename-confirm': confirmRename(); break;
@@ -2671,6 +2878,8 @@
       ui.adopt.name = el.value;
     } else if (el.hasAttribute('data-rename-field')) {
       ui.renameDraft = el.value;
+    } else if (el.hasAttribute('data-quiz-field') && ui.quiz) {
+      ui.quiz.answer = el.value;
     }
   });
 
