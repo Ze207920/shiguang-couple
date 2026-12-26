@@ -392,15 +392,57 @@
     if (!raw || typeof raw !== 'object') return null;
     var score = Math.round(Number(raw.score));
     if (!isFinite(score)) return null;
-    return {
+    function inRange(v, min, max, dft) {
+      var n = Number(v);
+      if (!isFinite(n)) return dft;
+      return Math.max(min, Math.min(max, n));
+    }
+    var tiers = ['treasure', 'keep', 'casual', 'dup'];
+    var coefs = [0, 0.25, 0.5, 1];
+    var out = {
       score: Math.max(0, Math.min(100, score)),
       label: String(raw.label || '').slice(0, 8),
       comment: String(raw.comment || '').slice(0, 90),
       petLine: String(raw.petLine || '').slice(0, 40),
       points: Math.max(0, Math.min(200, Math.round(Number(raw.points) || 0))),
+      pre: Math.max(0, Math.min(200, Math.round(Number(raw.pre) || Number(raw.points) || 0))),
+      bonus: Math.max(0, Math.min(120, Math.round(Number(raw.bonus) || 0))),
+      full: Math.max(0, Math.min(200, Math.round(Number(raw.full) || Number(raw.points) || 0))),
+      quality: Math.max(0, Math.min(100, Math.round(Number(raw.quality) || 0))),
+      tier: tiers.indexOf(raw.tier) >= 0 ? raw.tier : '',
+      dup: inRange(raw.dup, 0, 1, 0),
+      dupOf: String(raw.dupOf || '').slice(0, 30),
+      coef: coefs.indexOf(Number(raw.coef)) >= 0 ? Number(raw.coef) : 1,
+      by: (raw.by === 'a' || raw.by === 'b') ? raw.by : '',
       engine: String(raw.engine || '').slice(0, 40),
-      at: Number(raw.at) || 0
+      at: Number(raw.at) || 0,
+      updatedAt: Number(raw.updatedAt) || Number(raw.at) || 0
     };
+    if (raw.resonance && typeof raw.resonance === 'object' && (raw.resonance.by === 'a' || raw.resonance.by === 'b')) {
+      out.resonance = { by: raw.resonance.by, at: Number(raw.resonance.at) || 0 };
+    }
+    return out;
+  }
+
+  // 24 小时内同一人记录越多，系数越低（1 → 0.5 → 0.25 → 0）：记录无门槛，积分有稀缺
+  function sweetCoef(memId) {
+    var mine = mySlot();
+    var since = Date.now() - 24 * 3600 * 1000;
+    var n = 0;
+    state.memories.forEach(function (x) {
+      if (!x || x.id === memId || !x.sweet) return;
+      if (x.sweet.at > since && x.sweet.by === mine) n += 1;
+    });
+    var list = (PET && PET.SWEET_RULES && PET.SWEET_RULES.coefs) || [1, 0.5, 0.25, 0];
+    return list[Math.min(n, list.length - 1)];
+  }
+
+  // 回忆的归属槽位：优先 sweet.by，旧数据按作者名推断
+  function memoryOwner(m) {
+    if (!m) return '';
+    if (m.sweet && (m.sweet.by === 'a' || m.sweet.by === 'b')) return m.sweet.by;
+    if (m.author && state.profile.name && m.author === state.profile.name) return mySlot();
+    return '';
   }
 
   function mergeCloudItems(items) {
@@ -422,6 +464,7 @@
         author: String(m.author || '对方').slice(0, 16),
         createdAt: Number(m.createdAt) || Date.now()
       };
+      if (m.by === 'a' || m.by === 'b') safe.by = m.by;
       var inSweet = safeSweet(m.sweet);
       if (inSweet) safe.sweet = inSweet;
       incomingIds[safe.id] = true;
@@ -435,7 +478,8 @@
           if (!safe.sweet && old.sweet) safe.sweet = old.sweet;
           state.memories[index[safe.id]] = safe;
           changed = true;
-        } else if (safe.sweet && (!old.sweet || (safe.sweet.at || 0) > (old.sweet.at || 0))) {
+        } else if (safe.sweet && (!old.sweet ||
+            (safe.sweet.updatedAt || safe.sweet.at || 0) > (old.sweet.updatedAt || old.sweet.at || 0))) {
           old.sweet = safe.sweet;
           changed = true;
         }
@@ -1282,13 +1326,17 @@
 
   function sweetUserPrompt(m) {
     var lines = (m.chatLines || []).join('\n').slice(0, 500);
+    var titles = state.memories.filter(function (x) { return x && x.id !== m.id; })
+      .map(function (x) { return String(x.title || '').slice(0, 18); })
+      .filter(Boolean).slice(0, 12);
     return [
       '宠物：' + (state.pet.species === 'cat' ? '小猫' : '小狗'),
       '标题：' + (m.title || ''),
       '日期：' + (m.date || ''),
       '照片数量：' + ((m.photos && m.photos.length) || 0),
       '聊天摘录：',
-      lines || '（未填写）'
+      lines || '（未填写）',
+      '已存回忆标题：' + (titles.length ? titles.join(' / ') : '（还没有）')
     ].join('\n');
   }
 
@@ -1360,23 +1408,42 @@
       if (ui.sweet && ui.sweet.memId === memId) { closeModal(); renderAll(); }
       return;
     }
+    var rules = PET.SWEET_RULES;
     var score = Math.max(0, Math.min(100, Math.round(Number(res.score) || 60)));
+    var q = res.quality != null ? Math.max(0, Math.min(100, Math.round(Number(res.quality) || 0))) : score;
     var photos = (m.photos && m.photos.length) || 0;
-    var lines = (m.chatLines && m.chatLines.length) || 0;
-    var points = PET.calcSweetPoints(score, photos, lines);
+    var dup = Math.max(Number(res.duplicate) || 0, m.dup ? 1 : 0);
+    dup = Math.max(0, Math.min(1, dup));
+    var dupOf = dup >= rules.dupLimit ? String(res.dupTitle || m.dupOf || '').slice(0, 30) : '';
+    var coef = dup >= rules.dupLimit ? 0 : sweetCoef(memId);
+    var plan = PET.sweetPlan({ quality: q, photoCount: photos, duplicate: dup, coef: coef });
+    var points = plan.pre;
     var engine = fallback
       ? (errCode === 'offline' ? '本地规则估算（AI 未连接）' : '本地规则估算（AI 暂时不可用）')
       : ('云端大模型' + (res._model ? ' · ' + res._model : ''));
+    var now = Date.now();
     var sweet = {
       score: score,
       label: String(res.label || PET.sweetLabelOf(score)).slice(0, 8),
       comment: String(res.comment || '').slice(0, 90),
       petLine: String(res.petLine || '').slice(0, 40),
-      points: points,
+      quality: plan.quality,
+      tier: plan.tier,
+      dup: plan.dup,
+      dupOf: dupOf,
+      coef: plan.coef,
+      pre: plan.pre,
+      bonus: plan.bonus,
+      full: plan.full,
+      points: plan.pre,
+      by: mySlot(),
       engine: engine,
-      at: Date.now()
+      at: now,
+      updatedAt: now
     };
     m.sweet = sweet;
+    delete m.dup;
+    delete m.dupOf;
     saveState();
     liveItemWrite('upsert', m);
     var earn = petCommit({ t: 'earn', memId: memId, points: points });
@@ -1393,11 +1460,47 @@
       renderAll();
       renderSweetModal();
       animateSweetNumbers(score, already ? 0 : points, aff);
-      burstSweetHearts();
+      if (plan.tier !== 'casual' && plan.tier !== 'dup' && !already) burstSweetHearts();
     } else {
-      toast('「' + (m.title || '这段回忆') + '」甜蜜指数 ' + score + '，+' + points + ' 积分已到账', 3600);
+      if (plan.tier === 'dup') {
+        toast('「' + (m.title || '这段回忆') + '」和已有回忆很像，只记下象征分 +' + points, 3600);
+      } else if (plan.tier === 'casual') {
+        toast('「' + (m.title || '这段回忆') + '」记下了，甜蜜指数 ' + score + '，象征分 +' + points + '；补点细节会更甜', 3800);
+      } else {
+        toast('「' + (m.title || '这段回忆') + '」甜蜜指数 ' + score + '，+' + points + ' 积分已到账', 3600);
+      }
       if (ui.tab !== 'calm') renderAll();
     }
+  }
+
+  // 对方点「我也记得」：把回忆升为共同珍藏，并补发剩余积分（同一操作幂等）
+  function resonateMemory(id) {
+    if (!PET) return;
+    var m = state.memories.find(function (x) { return x.id === id; });
+    if (!m || !m.sweet) return;
+    var sw = m.sweet;
+    if (sw.resonance) { toast('这条已经是你们的共同珍藏啦'); return; }
+    if (memoryOwner(m) === mySlot()) { toast('等 TA 点一下「我也记得」，才算共同珍藏', 3000); return; }
+    if (!(sw.bonus > 0)) { toast('这条记录暂时没有可补发的积分'); return; }
+    var full = sw.full || ((sw.pre || sw.points || 0) + sw.bonus);
+    var now = Date.now();
+    sw.resonance = { by: mySlot(), at: now };
+    sw.points = full;
+    sw.full = full;
+    sw.updatedAt = now;
+    saveState();
+    liveItemWrite('upsert', m);
+    var earn = petCommit({ t: 'earn', memId: id, points: full });
+    var earned = !!(earn && earn.ok && earn.code !== 'already');
+    var gained = earned ? (earn.gained || 0) : 0;
+    var aff = earned ? (earn.affection || 0) : 0;
+    renderAll();
+    if (ui.edit && ui.edit.id === id) renderEditModal();
+    var strip = document.querySelector('.sweet-strip');
+    if (strip) burstHeartsAt(strip, 6);
+    toast(gained > 0
+      ? '「我也记得」——升为共同珍藏，+' + gained + ' 积分 · 亲密度 +' + aff
+      : '「我也记得」——这条成了你们的共同珍藏', 3200);
   }
 
   function petMiniAva() {
@@ -1427,13 +1530,30 @@
     var r = s.result;
     if (!r) return;
     var petName = state.pet.species ? (state.pet.name || (PET ? PET.SPECIES_META[state.pet.species].defaultName : '')) : '';
+    var tier = r.tier || (PET && r.quality != null ? PET.sweetTier(r.quality) : '');
+    var tierTxt = tier ? PET.tierLabel(tier) : '';
+    var note = '';
+    if (tier === 'dup') {
+      note = (r.dupOf ? '和「' + esc(r.dupOf) + '」很像' : '和之前的回忆很像') + '，这次只发了象征分；补点细节再记会更甜';
+    } else if (r.coef === 0) {
+      note = '今天已经记了好几条啦，这条按象征分发放，明天再来更甜';
+    } else if (r.coef === 0.25) {
+      note = '今天第 3 条，积分按 25% 计，明天再来更甜';
+    } else if (r.coef === 0.5) {
+      note = '今天第 2 条，积分按 50% 计，明天再来更甜';
+    } else if (tier === 'casual') {
+      note = '这条更像随手记：记录不设门槛，但只发 ' + r.pre + ' 分象征分；补上时间、地点或当时的小细节，积分会高很多';
+    } else if (r.bonus > 0) {
+      note = 'TA 打开后点「我也记得」，还能一起补发 +' + r.bonus + ' 积分，升为共同珍藏';
+    }
     openModal(
       '<div class="modal sweet-modal" role="dialog" aria-modal="true" aria-label="甜蜜指数结果">' +
       '<div class="sweet-top"><span class="tag-pill sweet-pill">' + heartIcon + ' 甜蜜指数</span>' +
       '<span class="sweet-mem-title">' + esc(s.title) + '</span></div>' +
       '<div class="sweet-dial" style="--p:0"><div class="sweet-dial-inner">' +
       '<span class="sweet-score" id="sweetScore">0</span><span class="sweet-of">/ 100</span></div></div>' +
-      '<div class="sweet-label-row"><span class="sweet-label">' + esc(r.label) + '</span></div>' +
+      '<div class="sweet-label-row"><span class="sweet-label">' + esc(r.label) + '</span>' +
+      (tierTxt ? '<span class="sweet-tier is-' + esc(tier) + '">' + esc(tierTxt) + '</span>' : '') + '</div>' +
       '<div class="sweet-comment">' + esc(r.comment) + '</div>' +
       '<div class="sweet-rewards">' +
       '<div class="sweet-reward"><span class="sweet-reward-ic coin">' + ICONS.coin + '</span>' +
@@ -1443,10 +1563,11 @@
       '<span class="sweet-reward-num" id="sweetAff">+0</span>' +
       '<span class="sweet-reward-lb">亲密度</span></div>' +
       '</div>' +
+      (note ? '<div class="sweet-note' + (tier === 'dup' ? ' is-warn' : '') + '">' + note + '</div>' : '') +
       '<div class="sweet-petline"><span class="sweet-pet-ava">' + petMiniAva() + '</span>' +
       '<span>' + (petName ? esc(petName) + '：' : '') + '「' + esc(r.petLine) + '」</span></div>' +
       '<button type="button" class="btn btn-primary" data-action="sweet-close">收下这份甜</button>' +
-      '<div class="sweet-foot">' + (s.fallback ? 'AI 暂时不可用，本次为本地规则估算并发放积分' : '由 AI 结合标题、聊天摘录与照片数量评估 · ' + esc(r.engine || '')) +
+      '<div class="sweet-foot">' + (s.fallback ? 'AI 暂时不可用，本次为本地规则估算并发放积分' : '由 AI 结合标题、聊天摘录、照片与已存回忆评估 · ' + esc(r.engine || '')) +
       '</div>' +
       '</div>'
     );
@@ -1620,19 +1741,34 @@
     return state.live.slot === 'b' ? 'b' : 'a';
   }
 
+  // 本周周一（YYYY-MM-DD），每周记录任务按周去重
+  function weekStartStr(dateStr) {
+    var s = /^\d{4}-\d{2}-\d{2}$/.test(String(dateStr || '')) ? String(dateStr) : (PET ? PET.todayStr() : '');
+    var d = new Date(s + 'T00:00:00');
+    if (isNaN(d.getTime())) d = new Date();
+    var back = (d.getDay() + 6) % 7;
+    d.setDate(d.getDate() - back);
+    return dateOfTs(d.getTime());
+  }
+
+  // 本周有几天记过回忆（新建或被评估都算，两个人合并计算，演示数据不计）
+  function recordDays() {
+    if (!PET) return 0;
+    var ws = weekStartStr(PET.todayStr());
+    var start = new Date(ws + 'T00:00:00').getTime();
+    var end = start + 7 * 24 * 3600 * 1000;
+    var days = {};
+    state.memories.forEach(function (m) {
+      if (!m || /^demo-/.test(String(m.id || ''))) return;
+      if (m.createdAt && m.createdAt >= start && m.createdAt < end) days[dateOfTs(m.createdAt)] = 1;
+      if (m.sweet && m.sweet.at && m.sweet.at >= start && m.sweet.at < end) days[dateOfTs(m.sweet.at)] = 1;
+    });
+    return Object.keys(days).length;
+  }
+
   function dailyAutoDone(key) {
     var today = PET ? PET.todayStr() : '';
     if (!today) return false;
-    if (key === 'mem') {
-      return state.memories.some(function (m) {
-        return m && !/^demo-/.test(String(m.id || '')) && m.createdAt && dateOfTs(m.createdAt) === today;
-      });
-    }
-    if (key === 'sweet') {
-      return state.memories.some(function (m) {
-        return m && m.sweet && m.sweet.at && dateOfTs(m.sweet.at) === today;
-      });
-    }
     if (key === 'touch') return state.pet.playDay === today && (state.pet.plays || 0) >= 3;
     if (key === 'feed') return state.pet.feedDay === today && (state.pet.feedToday || 0) >= 1;
     return false;
@@ -1649,16 +1785,25 @@
     var quizOther = (d.quiz && d.quiz[other]) ? d.quiz[other] : null;
     var log = state.pet.taskLog || {};
     var quizDone = !!quizMine || !!log[today + '|quiz|' + mine];
-    var tasks = plan.tasks.map(function (def) {
+    var ws = weekStartStr(today);
+    var recDef = PET.DAILY_DEFS.record;
+    var recDays = recordDays();
+    var recClaimed = !!(log[ws + '|record|a'] || log[ws + '|record|b']);
+    var tasks = [{
+      def: recDef, claimed: recClaimed, ready: !recClaimed && recDays >= 3,
+      progress: recDays, need: 3
+    }];
+    plan.tasks.forEach(function (def) {
       var claimed = !!(d.done && d.done[def.key]) ||
         !!log[today + '|' + def.key + '|a'] || !!log[today + '|' + def.key + '|b'];
       var ready = !claimed && dailyAutoDone(def.key);
-      return { def: def, claimed: claimed, ready: ready };
+      tasks.push({ def: def, claimed: claimed, ready: ready });
     });
     var earned = 0;
     Object.keys(log).forEach(function (k) {
-      if (k.indexOf(today + '|') === 0) earned += (Number(log[k]) || 0);
+      if (k.indexOf(today + '|') === 0 && k.indexOf('|record|') < 0) earned += (Number(log[k]) || 0);
     });
+    if (recClaimed) earned += (Number(log[ws + '|record|a']) || 0) + (Number(log[ws + '|record|b']) || 0);
     var claimedCount = 0;
     tasks.forEach(function (t) { if (t.claimed) claimedCount += 1; });
     return {
@@ -1703,10 +1848,14 @@
       } else {
         right = '<button type="button" class="daily-btn is-go" data-action="daily-go" data-go="' + d.go + '">' + esc(d.cta) + '</button>';
       }
+      var descTxt;
+      if (t.claimed) descTxt = d.key === 'record' ? '本周已完成，积分已入账' : '今日已完成，积分已入账';
+      else if (d.key === 'record') descTxt = '本周已记录 ' + Math.min(t.progress || 0, 3) + '/3 天 · 完成 +' + d.reward + ' 积分';
+      else descTxt = esc(d.desc) + ' · 完成 +' + d.reward + ' 积分';
       rows += '<div class="daily-row' + (t.claimed ? ' is-done' : '') + '">' +
         '<span class="daily-ic">' + ICONS[d.ic] + '</span>' +
         '<span class="daily-main"><span class="daily-title">' + esc(d.title) + '</span>' +
-        '<span class="daily-desc">' + (t.claimed ? '今日已完成，积分已入账' : esc(d.desc) + ' · 完成 +' + d.reward + ' 积分') + '</span></span>' +
+        '<span class="daily-desc">' + descTxt + '</span></span>' +
         right + '</div>';
     });
     return '<div class="card daily-card" id="dailyCard">' +
@@ -1768,12 +1917,23 @@
     var hit = null;
     s.tasks.forEach(function (t) { if (t.def.key === key) hit = t; });
     if (!hit) return;
-    if (hit.claimed) { toast('这个任务今天已经领过积分啦'); return; }
-    if (!dailyAutoDone(key)) { toast('还没完成这个任务哦'); return; }
-    var res = petCommit({ t: 'daily', kind: 'claim', task: key, date: s.today, who: 'me' });
+    if (hit.claimed) {
+      toast(key === 'record' ? '本周的记录任务已经领过积分啦' : '这个任务今天已经领过积分啦');
+      return;
+    }
+    var op;
+    if (key === 'record') {
+      var days = recordDays();
+      if (days < 3) { toast('本周已经记了 ' + days + ' 天，还差 ' + (3 - days) + ' 天就能领啦', 3000); return; }
+      op = { t: 'daily', kind: 'claim', task: 'record', date: weekStartStr(s.today), who: 'me' };
+    } else {
+      if (!dailyAutoDone(key)) { toast('还没完成这个任务哦'); return; }
+      op = { t: 'daily', kind: 'claim', task: key, date: s.today, who: 'me' };
+    }
+    var res = petCommit(op);
     if (!res.ok) { toast(petErrText(res.code), 2800); return; }
     renderAll();
-    if (res.code === 'already') { toast('这个任务今天已经领过积分啦'); return; }
+    if (res.code === 'already') { toast('这个任务的积分已经领过啦'); return; }
     toast('任务完成！+' + (res.gained || 0) + ' 积分已入账 · 亲密度 +' + (res.affection || 0), 3200);
     burstHeartsById('dailyCard', 4);
   }
@@ -1877,7 +2037,7 @@
       '<button type="button" class="sweet-banner" data-action="go-pet">' +
       '<span class="sweet-banner-ic">' + ICONS.paw + '</span>' +
       '<span class="grow"><span class="sweet-banner-title">' + (state.pet.species ? esc(state.pet.name || '小家伙') + ' 正在等你们攒积分' : '领养一只小宠物，把甜蜜攒成积分') + '</span>' +
-      '<span class="sweet-banner-sub">上传照片 / 聊天摘录 → AI 识别甜蜜指数 → 积分换服装与道具</span></span>' +
+      '<span class="sweet-banner-sub">存下用心的回忆 → AI 评估甜蜜指数与品质 → 积分换服装和道具</span></span>' +
       '<span class="sweet-banner-pts">' + ICONS.coin + (state.pet.points || 0) + '</span>' +
       '</button>' +
 
@@ -1900,10 +2060,18 @@
     if (list.length) {
       html += '<div class="memory-grid">' + list.map(function (m) {
         var cover = coverOf(m);
+        var badge = '';
+        if (m.sweet) {
+          if (m.sweet.resonance) badge = '<span class="tile-sweet is-treasure">' + ICONS.heart + ' 共同珍藏</span>';
+          else if (m.sweet.tier === 'casual' || m.sweet.tier === 'dup') badge = '<span class="tile-sweet is-casual">' + esc(PET ? PET.tierLabel(m.sweet.tier) : '随手记') + '</span>';
+          else badge = '<span class="tile-sweet">甜 ' + m.sweet.score + '</span>';
+        }
         return '<div class="memory-tile" data-action="memory-detail" data-id="' + esc(m.id) + '" role="button" tabindex="0">' +
+          '<div class="tile-thumb">' +
           (cover
             ? '<img class="tile-photo" src="' + esc(cover) + '" alt="' + esc(m.title) + '" />'
             : '<div class="tile-photo text-only">' + esc((m.chatLines && m.chatLines[0]) || '一段聊天摘录') + '</div>') +
+          badge + '</div>' +
           '<div class="tile-title truncate">' + esc(m.title) + '</div>' +
           '<div class="tile-date">' + esc(m.date || '') + (m.author ? ' · ' + esc(m.author) : '') + '</div></div>';
       }).join('') + '</div>';
@@ -2092,7 +2260,7 @@
       '<button type="button" class="shop-tab' + (tab === 'prop' ? ' active' : '') + '" data-action="shop-tab" data-tab="prop" role="tab" aria-selected="' + (tab === 'prop') + '">道具</button>' +
       '</div>' +
       '<div class="shop-grid">' + itemsHtml + '</div>' +
-      '<div class="hint shop-tip">积分来自上传回忆的甜蜜指数：照片和聊天摘录越用心，小家伙过得越好～</div>' +
+      '<div class="hint shop-tip">积分来自用心的回忆：写得越具体、越不重复积分越高；对方点「我也记得」还能一起补发～</div>' +
       '</div>' +
 
       '<button type="button" class="btn btn-secondary" data-action="go-memories">去存一段回忆，赚甜蜜积分</button>' +
@@ -2132,7 +2300,7 @@
       '<div class="sub-text">· 绑定对象码请只发给信任的人</div></div>' +
       '<div class="card" style="border:1px solid var(--line);box-shadow:none">' +
       '<div class="rel-name" style="margin-bottom:6px">关于此网页版</div>' +
-      '<div class="hint" style="line-height:1.8">当前为云端实时同步版：两人使用同一绑定对象码后，今日状态、共同回忆与养宠进度自动同步；「今天」页有每日甜蜜任务，每日一问、存回忆、陪宠物等小任务完成后积分直接入账；上传回忆后由 AI 评估甜蜜指数并奖励积分，可在甜蜜小店兑换服装与道具；冷静页语气识别优先使用云端大模型，异常时自动回退本地关键词规则；未接入账号登录与消息推送。</div></div>' +
+      '<div class="hint" style="line-height:1.8">当前为云端实时同步版：两人使用同一绑定对象码后，今日状态、共同回忆与养宠进度自动同步；「今天」页有每日甜蜜任务（每日一问、本周记录 3 天回忆、陪伴任务），完成后积分直接入账；回忆由 AI 评估甜蜜指数与品质（具体度 / 独特性 / 情感浓度），越用心的回忆积分越高，随手记、重复内容只发象征分，同一人 24 小时内多记会递减；对方点「我也记得」可升为共同珍藏并补发积分；积分可在甜蜜小店兑换服装与道具；冷静页语气识别优先使用云端大模型，异常时自动回退本地关键词规则；未接入账号登录与消息推送。</div></div>' +
       '</div>';
   }
 
@@ -2213,12 +2381,44 @@
         '<button type="button" class="picker-remove" data-action="picker-remove" data-index="' + i + '" aria-label="移除照片">×</button></div>';
     }).join('');
     var sweetHtml = '';
-    if (d.id) {
+    if (!d.id && d.dupWarn) {
+      sweetHtml = '<div class="dup-warn" role="alert">' +
+        '<div class="dup-warn-title">这段回忆和《' + esc(d.dupWarn.title) + '》很像（相似度 ' + Math.round(d.dupWarn.sim * 100) + '%）</div>' +
+        '<div class="hint">如果确实是另一段回忆，可以补上时间、地点或当时的小细节；仍要保存也可以，只是只发 ' + (PET ? PET.SWEET_RULES.dupBase : 2) + ' 分象征分，也不算用心珍藏。</div>' +
+        '<div class="dup-warn-actions">' +
+        '<button type="button" class="btn btn-secondary btn-sm" data-action="dup-cancel">回去补点细节</button>' +
+        '<button type="button" class="btn btn-primary btn-sm" data-action="save-edit-force">仍然保存</button>' +
+        '</div></div>';
+    } else if (d.id) {
       var curMem = state.memories.find(function (m) { return m.id === d.id; });
       if (curMem && curMem.sweet) {
-        sweetHtml = '<div class="sweet-strip"><div class="sweet-strip-score">' + curMem.sweet.score + '<small>甜</small></div>' +
-          '<div class="grow"><div class="sweet-strip-title">甜蜜指数 · ' + esc(curMem.sweet.label) + '</div>' +
-          '<div class="hint">已入账 +' + curMem.sweet.points + ' 积分 · ' + esc(curMem.sweet.engine || '') + '</div></div></div>';
+        var sw = curMem.sweet;
+        var tierTxt = sw.tier ? PET.tierLabel(sw.tier) : '';
+        var line2 = '';
+        var side = '';
+        if (sw.resonance) {
+          line2 = 'TA 也记得这段 · 已入账 +' + sw.points + ' 积分';
+          side = '<span class="sweet-gem">' + ICONS.heart + ' 共同珍藏</span>';
+        } else if (sw.tier === 'dup') {
+          line2 = (sw.dupOf ? '和「' + esc(sw.dupOf) + '」很像 · ' : '和已有回忆很像 · ') + '象征分 +' + sw.points + ' 积分';
+        } else if (sw.coef < 1) {
+          line2 = '今天记录较多，积分按 ' + Math.round(sw.coef * 100) + '% 计 · 已入账 +' + sw.points + ' 积分';
+        } else if (sw.bonus > 0) {
+          if (memoryOwner(curMem) === mySlot()) {
+            line2 = '已入账 +' + sw.points + ' 积分 · 等 TA 点「我也记得」再补 +' + sw.bonus;
+          } else {
+            line2 = '已入账 +' + sw.points + ' 积分 · 你点「我也记得」可一起领 +' + sw.bonus;
+            side = '<button type="button" class="btn btn-primary btn-sm" data-action="resonate" data-id="' + esc(d.id) + '">我也记得 +' + sw.bonus + '</button>';
+          }
+        } else {
+          line2 = '已入账 +' + sw.points + ' 积分' + (sw.tier === 'casual' ? ' · 随手记，试试补点细节' : '') +
+            (sw.engine ? ' · ' + esc(sw.engine) : '');
+        }
+        sweetHtml = '<div class="sweet-strip' + (sw.resonance ? ' is-treasure' : '') + '">' +
+          '<div class="sweet-strip-score">' + sw.score + '<small>甜</small></div>' +
+          '<div class="grow"><div class="sweet-strip-title">甜蜜指数 · ' + esc(sw.label) +
+          (tierTxt ? ' <span class="sweet-tier is-' + esc(sw.tier) + '">' + esc(tierTxt) + '</span>' : '') + '</div>' +
+          '<div class="hint">' + line2 + '</div></div>' + side + '</div>';
       } else if (curMem) {
         sweetHtml = '<div class="sweet-strip is-todo">' +
           '<div class="grow"><div class="sweet-strip-title">这段回忆还没测过甜蜜指数</div>' +
@@ -2227,7 +2427,7 @@
       }
     } else {
       sweetHtml = '<div class="sweet-inline-hint">' + ICONS.heart +
-        '<span>保存后 AI 会自动识别这段回忆的甜蜜指数，并奖励甜蜜积分</span></div>';
+        '<span>保存后 AI 会识别甜蜜指数：写得越具体、越不重复，积分越高；敷衍或重复的只发象征分</span></div>';
     }
     openModal(
       '<div class="modal" role="dialog" aria-modal="true" aria-labelledby="editTitle">' +
@@ -2406,7 +2606,7 @@
     });
   }
 
-  function saveEdit() {
+  function saveEdit(force) {
     var d = ui.edit;
     if (!d) return;
     var lines = d.chatText.split('\n').map(function (s) { return s.trim(); }).filter(Boolean);
@@ -2421,9 +2621,23 @@
       author: prevMem
         ? (prevMem.author || state.profile.name || '我')
         : (state.profile.name || '我'),
+      by: prevMem ? (prevMem.by || '') : mySlot(),
       createdAt: prevMem ? (prevMem.createdAt || Date.now()) : Date.now()
     };
     if (prevMem && prevMem.sweet) item.sweet = prevMem.sweet;
+    if (!d.id && PET && !force) {
+      // 记录前先做本地判重：和已有回忆太像时先劝一句，别为了积分凑数
+      var sim = PET.findSimilar(state.memories, item);
+      if (sim && sim.sim >= PET.SWEET_RULES.dupLimit) {
+        d.dupWarn = { title: sim.title, sim: sim.sim };
+        renderEditModal();
+        return;
+      }
+    }
+    if (!d.id && force) {
+      item.dup = true;
+      if (d.dupWarn) item.dupOf = d.dupWarn.title;
+    }
     if (d.id) {
       state.memories = state.memories.map(function (m) { return m.id === d.id ? item : m; });
     } else {
@@ -2741,6 +2955,15 @@
         }
         break;
       case 'save-edit': saveEdit(); break;
+      case 'save-edit-force': saveEdit(true); break;
+      case 'dup-cancel':
+        if (ui.edit) {
+          ui.edit.dupWarn = null;
+          renderEditModal();
+          toast('补一点时间、地点或当时的小细节，会更甜', 2800);
+        }
+        break;
+      case 'resonate': resonateMemory(target.getAttribute('data-id')); break;
       case 'delete-edit':
         if (ui.edit && ui.edit.id && window.confirm('删除后不可恢复，确定删除这段回忆吗？（双方都会同步删除）')) {
           var delId = ui.edit.id;
