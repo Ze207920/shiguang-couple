@@ -879,3 +879,48 @@ svg { display: block; }
   .daily-btn { padding: 0 9px; font-size: 11px; }
   .daily-main { gap: 2px; }
 }
+
+/* ---------- 分层货币：珍藏值与装扮解锁 ---------- */
+.pet-wallet { display: flex; flex-direction: column; align-items: flex-end; gap: 5px; flex-shrink: 0; }
+.pet-charm {
+  display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0;
+  background: rgba(255, 255, 255, 0.9); color: #BE5F86; font-weight: 700; font-size: 12px;
+  padding: 3px 10px; border-radius: 14px; box-shadow: 0 4px 12px rgba(170, 90, 120, 0.14);
+  font-variant-numeric: tabular-nums;
+}
+.pet-charm svg { width: 14px; height: 14px; }
+.shop-head-title { min-width: 0; }
+.shop-wallet { display: flex; flex-direction: column; align-items: flex-end; gap: 5px; flex-shrink: 0; }
+.shop-wallet .tag-pill { margin: 0; line-height: 1.2; }
+.shop-charm {
+  display: inline-flex; align-items: center; gap: 4px; color: #B4507A; background: #FFF0F5;
+  font-variant-numeric: tabular-nums;
+}
+.shop-charm svg { width: 13px; height: 13px; }
+.shop-tip svg { display: inline-block; width: 11px; height: 11px; vertical-align: -1px; margin: 0 1px; }
+.shop-item.is-locked { background: #F6F1EA; }
+.shop-item.is-locked .shop-art { opacity: 0.72; filter: saturate(0.75); }
+.shop-item.is-locked .shop-name { color: #7C6A5B; }
+.shop-btn.is-locked {
+  background: #EFE5DA; color: #9A7B65; border: 1px dashed #D9C4B2; font-weight: 600;
+}
+.shop-btn.is-locked svg { width: 13px; height: 13px; color: #BE5F86; }
+.shop-btn.is-locked:hover { background: #EADCCD; }
+
+/* 甜蜜指数弹窗：三档奖励 + 解锁提示 */
+.sweet-reward-ic.gem { background: #FBE7F0; color: #BE5F86; }
+.sweet-reward.is-zero .sweet-reward-num { color: #B7A79A; }
+.sweet-unlock {
+  display: flex; align-items: flex-start; gap: 6px; width: 100%;
+  background: linear-gradient(120deg, #FFF2F7, #FFEDE6); border-radius: 13px; padding: 8px 11px;
+  font-size: 11px; font-weight: 600; line-height: 1.55; color: #A84A6E;
+}
+.sweet-unlock.is-progress { background: #FBF4EC; color: #96735A; font-weight: 500; }
+.sweet-unlock svg { width: 14px; height: 14px; flex-shrink: 0; margin-top: 1px; }
+
+@media (max-width: 360px) {
+  .pet-charm { font-size: 11px; padding: 3px 8px; }
+  .shop-wallet .tag-pill { font-size: 10px; padding: 3px 7px; }
+  .sweet-reward-num { font-size: 15px; }
+  .sweet-reward-lb { font-size: 9px; }
+}
