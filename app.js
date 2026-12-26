@@ -33,6 +33,7 @@
     people: '<svg class="icon-inline" viewBox="0 0 44 44" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="17" cy="18" r="5"/><path d="M8 32c1-5 4-7 9-7s8 2 9 7" stroke-linecap="round"/><circle cx="29" cy="19" r="4.2"/><path d="M23 31c.6-4 3-6 6-6 3.4 0 5.8 2 6.4 6" stroke-linecap="round"/></svg>',
     paw: '<svg class="icon-inline" viewBox="0 0 22 22" fill="currentColor"><ellipse cx="11" cy="14.4" rx="4.7" ry="3.9"/><ellipse cx="5" cy="9.8" rx="2" ry="2.7" transform="rotate(-18 5 9.8)"/><ellipse cx="8.9" cy="6.2" rx="2" ry="2.8"/><ellipse cx="13.1" cy="6.2" rx="2" ry="2.8"/><ellipse cx="17" cy="9.8" rx="2" ry="2.7" transform="rotate(18 17 9.8)"/></svg>',
     coin: '<svg class="icon-inline" viewBox="0 0 20 20" fill="none"><circle cx="10" cy="10" r="7.3" fill="currentColor" opacity=".16"/><circle cx="10" cy="10" r="7.3" stroke="currentColor" stroke-width="1.5"/><path d="M10 6.1l1.15 2.35 2.55.35-1.85 1.8.45 2.55L10 11.95 7.7 13.15l.45-2.55L6.3 8.8l2.55-.35z" fill="currentColor"/></svg>',
+    gem: '<svg class="icon-inline" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M6.3 3.6h7.4l3.2 4.3L10 16.6 3.1 7.9z"/><path d="M3.1 7.9h13.8M7.5 7.9L10 16.6l2.5-8.7M6.3 3.6l1.2 4.3M13.7 3.6l-1.2 4.3"/></svg>',
     edit: '<svg class="icon-inline" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 16l.6-3.2L13.4 4a1.7 1.7 0 0 1 2.4 0l.2.2a1.7 1.7 0 0 1 0 2.4L7.2 15.4 4 16z"/><path d="M12 5.6l2.4 2.4"/></svg>',
     chevron: '<svg class="icon-inline" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5l4.5 4.5L6 12.5"/></svg>'
   };
@@ -154,8 +155,8 @@
   function freshPetState() {
     if (PET) return PET.freshPet();
     return {
-      species: '', palette: 0, name: '', points: 0, affection: 0,
-      owned: [], equipped: {}, scored: {}, fed: 0, plays: 0, playDay: '', createdAt: 0
+      species: '', palette: 0, name: '', points: 0, charm: 0, affection: 0,
+      owned: [], equipped: {}, scored: {}, charms: {}, fed: 0, plays: 0, playDay: '', createdAt: 0
     };
   }
 
@@ -588,13 +589,25 @@
   var petPulling = false;
 
   function petErrText(code) {
-    if (code === 'not_enough') return '积分还不够，去存一段甜蜜回忆赚积分吧';
+    if (code === 'not_enough') return '甜蜜积分还不够，做每日任务或存用心的回忆都能赚积分';
+    if (code === 'charm_only') return '服装和摆设现在要用珍藏值解锁，积分留着换零食和玩具吧';
     if (code === 'limit') return '今天已经摸够它啦，明天再来～';
     if (code === 'owned') return '已经拥有啦';
-    if (code === 'not_owned') return '先兑换才能使用哦';
+    if (code === 'not_owned') return '先解锁或兑换它才能使用哦';
     if (code === 'empty_name') return '名字不能为空';
     if (code === 'offline') return '云端暂时连不上，已先存在本机';
     return '操作没成功，请稍后再试';
+  }
+
+  // 把解锁的 id 列表变成中文名字串
+  function petUnlockNames(ids) {
+    if (!PET || !ids || !ids.length) return '';
+    var names = [];
+    ids.forEach(function (id) {
+      var it = PET.byId(id);
+      if (it && names.indexOf(it.name) < 0) names.push(it.name);
+    });
+    return names.join('、');
   }
 
   function petHasData() {
@@ -641,6 +654,7 @@
         if (q && q.t === 'daily' && q.who === 'me') q.who = state.live.slot;
       });
     }
+    var sentQueue = meta.queue.slice();
     liveRpc('live_pet_save', {
       p_code: state.live.code,
       p_token: state.live.token,
@@ -650,11 +664,13 @@
       petFlushing = false;
       if (res && res.ok) {
         meta.rev = typeof res.pet_rev === 'number' ? res.pet_rev : meta.rev + 1;
-        meta.queue = [];
-        meta.synced = true;
+        // 请求在途期间新增的操作（若尚未随本次请求发出去）保留在队列里，稍后补发
+        meta.queue = meta.queue.filter(function (q) { return sentQueue.indexOf(q) < 0; });
+        meta.synced = !meta.queue.length;
         saveState();
         updatePetLiveHint();
         if ((ui.tab === 'pet' || ui.tab === 'today') && !ui.modal) renderAll();
+        if (meta.queue.length) petFlush(attempt + 1);
         return;
       }
       if (res && res.reason === 'conflict' && res.pet !== undefined && attempt < 4) {
@@ -735,7 +751,30 @@
         state.petMeta.synced = true;
         saveState();
       }
+      grantLegacyCharm();
     });
+  }
+
+  // 旧数据迁移：已评估过的旧回忆补发「珍藏值」（只涨不花；按回忆幂等，可安全重放）
+  function grantLegacyCharm() {
+    if (!PET || !state.pet || typeof state.pet !== 'object') return;
+    var ops = [];
+    (state.memories || []).forEach(function (m) {
+      if (!m || !m.sweet) return;
+      var target = PET.charmOfSweet(m.sweet);
+      if (target <= 0) return;
+      var prev = Math.max(0, Math.floor(Number(state.pet.charms && state.pet.charms[m.id]) || 0));
+      if (target <= prev) return;
+      var op = { t: 'earn', memId: m.id, points: 0, charm: target };
+      var res = PET.reducePet(state.pet, op);
+      if (res.ok) ops.push(op);
+    });
+    if (!ops.length) return;
+    if (!state.petMeta.queue) state.petMeta.queue = [];
+    state.petMeta.queue = state.petMeta.queue.concat(ops).slice(-200);
+    state.petMeta.synced = !state.live.connected;
+    saveState();
+    petFlush();
   }
 
   function petPull() {
@@ -756,6 +795,7 @@
         state.pet = remote || PET.freshPet();
         state.petMeta.synced = true;
         saveState();
+        grantLegacyCharm();
         if ((ui.tab === 'pet' || ui.tab === 'today') && !ui.modal) renderAll();
         return;
       }
@@ -1446,9 +1486,12 @@
     delete m.dupOf;
     saveState();
     liveItemWrite('upsert', m);
-    var earn = petCommit({ t: 'earn', memId: memId, points: points });
+    var earn = petCommit({ t: 'earn', memId: memId, points: points, charm: plan.charm || 0 });
     var already = !!(earn && earn.ok && earn.code === 'already');
-    var aff = (earn && earn.ok && earn.code !== 'already') ? (earn.affection || 0) : 0;
+    var okNew = !!(earn && earn.ok && earn.code !== 'already');
+    var aff = okNew ? (earn.affection || 0) : 0;
+    var charmGained = okNew ? (earn.charmGained || 0) : 0;
+    var unlockNames = petUnlockNames(okNew ? earn.unlocked : []);
 
     if (ui.sweet && ui.sweet.memId === memId) {
       ui.sweet.phase = 'done';
@@ -1456,18 +1499,23 @@
       ui.sweet.aff = aff;
       ui.sweet.already = already;
       ui.sweet.fallback = fallback;
+      ui.sweet.charm = charmGained;
+      ui.sweet.charmBonus = plan.charmBonus || 0;
+      ui.sweet.unlockNames = unlockNames;
       if (fallback) toast('AI 暂时不可用，已用本地规则估算甜蜜指数', 3200);
       renderAll();
       renderSweetModal();
-      animateSweetNumbers(score, already ? 0 : points, aff);
+      animateSweetNumbers(score, already ? 0 : points, aff, charmGained);
       if (plan.tier !== 'casual' && plan.tier !== 'dup' && !already) burstSweetHearts();
     } else {
+      var tail = charmGained ? ' · 珍藏值 +' + charmGained : '';
+      if (unlockNames) tail += ' · 解锁 ' + unlockNames;
       if (plan.tier === 'dup') {
-        toast('「' + (m.title || '这段回忆') + '」和已有回忆很像，只记下象征分 +' + points, 3600);
+        toast('「' + (m.title || '这段回忆') + '」和已有回忆很像，只记下象征分 +' + points + '，不加珍藏值', 3600);
       } else if (plan.tier === 'casual') {
-        toast('「' + (m.title || '这段回忆') + '」记下了，甜蜜指数 ' + score + '，象征分 +' + points + '；补点细节会更甜', 3800);
+        toast('「' + (m.title || '这段回忆') + '」记下了，甜蜜指数 ' + score + '，象征分 +' + points + '，不加珍藏值；补点细节会更甜', 3800);
       } else {
-        toast('「' + (m.title || '这段回忆') + '」甜蜜指数 ' + score + '，+' + points + ' 积分已到账', 3600);
+        toast('「' + (m.title || '这段回忆') + '」甜蜜指数 ' + score + '，+' + points + ' 积分' + tail, 3800);
       }
       if (ui.tab !== 'calm') renderAll();
     }
@@ -1481,8 +1529,11 @@
     var sw = m.sweet;
     if (sw.resonance) { toast('这条已经是你们的共同珍藏啦'); return; }
     if (memoryOwner(m) === mySlot()) { toast('等 TA 点一下「我也记得」，才算共同珍藏', 3000); return; }
-    if (!(sw.bonus > 0)) { toast('这条记录暂时没有可补发的积分'); return; }
+    if (!(sw.bonus > 0)) { toast('这条记录暂时没有可补发的内容，用心记录才值得珍藏哦'); return; }
     var full = sw.full || ((sw.pre || sw.points || 0) + sw.bonus);
+    var sq = Number(sw.quality) > 0 ? Number(sw.quality) : (Number(sw.score) || 0);
+    var stier = sw.tier || PET.sweetTier(sq);
+    var fullCharm = Number(sw.coef) === 0 ? 0 : PET.charmFor(sq, stier, true);
     var now = Date.now();
     sw.resonance = { by: mySlot(), at: now };
     sw.points = full;
@@ -1490,17 +1541,26 @@
     sw.updatedAt = now;
     saveState();
     liveItemWrite('upsert', m);
-    var earn = petCommit({ t: 'earn', memId: id, points: full });
+    var earn = petCommit({ t: 'earn', memId: id, points: full, charm: fullCharm });
     var earned = !!(earn && earn.ok && earn.code !== 'already');
     var gained = earned ? (earn.gained || 0) : 0;
     var aff = earned ? (earn.affection || 0) : 0;
+    var charmGained = earned ? (earn.charmGained || 0) : 0;
+    var unlockNames = petUnlockNames(earned ? earn.unlocked : []);
     renderAll();
     if (ui.edit && ui.edit.id === id) renderEditModal();
     var strip = document.querySelector('.sweet-strip');
     if (strip) burstHeartsAt(strip, 6);
-    toast(gained > 0
-      ? '「我也记得」——升为共同珍藏，+' + gained + ' 积分 · 亲密度 +' + aff
-      : '「我也记得」——这条成了你们的共同珍藏', 3200);
+    var extra = unlockNames ? ' · 解锁 ' + unlockNames : '';
+    if (gained > 0 || charmGained > 0) {
+      var pk = [];
+      if (gained > 0) pk.push('+' + gained + ' 积分');
+      if (charmGained > 0) pk.push('+' + charmGained + ' 珍藏值');
+      if (aff > 0) pk.push('亲密度 +' + aff);
+      toast('「我也记得」——升为共同珍藏，' + pk.join(' · ') + extra, 3600);
+    } else {
+      toast('「我也记得」——这条成了你们的共同珍藏' + extra, 3200);
+    }
   }
 
   function petMiniAva() {
@@ -1534,17 +1594,30 @@
     var tierTxt = tier ? PET.tierLabel(tier) : '';
     var note = '';
     if (tier === 'dup') {
-      note = (r.dupOf ? '和「' + esc(r.dupOf) + '」很像' : '和之前的回忆很像') + '，这次只发了象征分；补点细节再记会更甜';
+      note = (r.dupOf ? '和「' + esc(r.dupOf) + '」很像' : '和之前的回忆很像') + '，这次只发了象征分、不加珍藏值；补点细节再记会更甜';
     } else if (r.coef === 0) {
-      note = '今天已经记了好几条啦，这条按象征分发放，明天再来更甜';
+      note = '今天已经记了好几条啦，这条按象征分发放、不加珍藏值，明天再来更甜';
     } else if (r.coef === 0.25) {
       note = '今天第 3 条，积分按 25% 计，明天再来更甜';
     } else if (r.coef === 0.5) {
       note = '今天第 2 条，积分按 50% 计，明天再来更甜';
     } else if (tier === 'casual') {
-      note = '这条更像随手记：记录不设门槛，但只发 ' + r.pre + ' 分象征分；补上时间、地点或当时的小细节，积分会高很多';
+      note = '这条更像随手记：记录不设门槛，但只发 ' + r.pre + ' 分象征分、不加珍藏值；补上时间、地点或当时的小细节，积分和珍藏值都会高很多';
     } else if (r.bonus > 0) {
-      note = 'TA 打开后点「我也记得」，还能一起补发 +' + r.bonus + ' 积分，升为共同珍藏';
+      note = 'TA 打开后点「我也记得」，还能一起补发 +' + r.bonus + ' 积分' +
+        (s.charmBonus > 0 ? '和 +' + s.charmBonus + ' 珍藏值' : '') + '，升为共同珍藏';
+    }
+    var charmLine = '';
+    if (s.unlockNames) {
+      charmLine = '<div class="sweet-unlock">' + ICONS.gem + '<span>解锁新装扮：' + esc(s.unlockNames) + '，去「换装」给它穿上吧～</span></div>';
+    } else if (s.charm > 0 && PET) {
+      var nx = PET.nextUnlock(state.pet);
+      var nowCharm = Math.max(0, Math.floor(Number(state.pet.charm) || 0));
+      if (nx) {
+        charmLine = '<div class="sweet-unlock is-progress">' + ICONS.gem + '<span>已攒珍藏值 ' + nowCharm + '，解锁「' + esc(nx.item.name) + '」还差 ' + nx.remain + '</span></div>';
+      } else {
+        charmLine = '<div class="sweet-unlock is-progress">' + ICONS.gem + '<span>珍藏值 ' + nowCharm + '，服装和房间摆设已全部解锁</span></div>';
+      }
     }
     openModal(
       '<div class="modal sweet-modal" role="dialog" aria-modal="true" aria-label="甜蜜指数结果">' +
@@ -1562,7 +1635,11 @@
       '<div class="sweet-reward"><span class="sweet-reward-ic heart">' + ICONS.heart + '</span>' +
       '<span class="sweet-reward-num" id="sweetAff">+0</span>' +
       '<span class="sweet-reward-lb">亲密度</span></div>' +
+      '<div class="sweet-reward' + (!s.charm ? ' is-zero' : '') + '"><span class="sweet-reward-ic gem">' + ICONS.gem + '</span>' +
+      '<span class="sweet-reward-num" id="sweetCharm">+0</span>' +
+      '<span class="sweet-reward-lb">珍藏值</span></div>' +
       '</div>' +
+      charmLine +
       (note ? '<div class="sweet-note' + (tier === 'dup' ? ' is-warn' : '') + '">' + note + '</div>' : '') +
       '<div class="sweet-petline"><span class="sweet-pet-ava">' + petMiniAva() + '</span>' +
       '<span>' + (petName ? esc(petName) + '：' : '') + '「' + esc(r.petLine) + '」</span></div>' +
@@ -1573,7 +1650,8 @@
     );
   }
 
-  function animateSweetNumbers(score, points, aff) {
+  function animateSweetNumbers(score, points, aff, charm) {
+    var charmVal = Math.max(0, Math.round(Number(charm) || 0));
     var t0 = 0;
     var dur = 680;
     function step(now) {
@@ -1583,11 +1661,13 @@
       var sEl = document.getElementById('sweetScore');
       var pEl = document.getElementById('sweetPts');
       var aEl = document.getElementById('sweetAff');
+      var cEl = document.getElementById('sweetCharm');
       var dial = document.querySelector('.sweet-dial');
       var cur = Math.round(score * e);
       if (sEl) sEl.textContent = String(cur);
       if (pEl) pEl.textContent = '+' + Math.round(points * e);
       if (aEl) aEl.textContent = '+' + Math.round(aff * e);
+      if (cEl) cEl.textContent = '+' + Math.round(charmVal * e);
       if (dial) dial.style.setProperty('--p', (score * e).toFixed(1));
       if (p < 1 && window.requestAnimationFrame) {
         window.requestAnimationFrame(step);
@@ -1595,6 +1675,7 @@
         if (sEl) sEl.textContent = String(score);
         if (pEl) pEl.textContent = '+' + Math.round(points);
         if (aEl) aEl.textContent = '+' + Math.round(aff);
+        if (cEl) cEl.textContent = '+' + charmVal;
         if (dial) dial.style.setProperty('--p', String(score));
       }
     }
@@ -2036,8 +2117,8 @@
 
       '<button type="button" class="sweet-banner" data-action="go-pet">' +
       '<span class="sweet-banner-ic">' + ICONS.paw + '</span>' +
-      '<span class="grow"><span class="sweet-banner-title">' + (state.pet.species ? esc(state.pet.name || '小家伙') + ' 正在等你们攒积分' : '领养一只小宠物，把甜蜜攒成积分') + '</span>' +
-      '<span class="sweet-banner-sub">存下用心的回忆 → AI 评估甜蜜指数与品质 → 积分换服装和道具</span></span>' +
+      '<span class="grow"><span class="sweet-banner-title">' + (state.pet.species ? esc(state.pet.name || '小家伙') + ' 正在等你们攒积分和珍藏值' : '领养一只小宠物，把甜蜜攒成积分与珍藏值') + '</span>' +
+      '<span class="sweet-banner-sub">存下用心的回忆 → AI 评估甜蜜指数与品质 → 珍藏值解锁装扮，积分换零食玩具</span></span>' +
       '<span class="sweet-banner-pts">' + ICONS.coin + (state.pet.points || 0) + '</span>' +
       '</button>' +
 
@@ -2164,7 +2245,7 @@
     }).join('');
     return '<div class="main-inner pet-page">' +
       '<div class="page-heading"><h1 class="page-title">' + (editing ? '重新领养一只' : '领养一只小宠物') + '</h1>' +
-      '<p class="page-sub">' + (editing ? '积分、服装和道具都会保留' : '它会陪你们一起，把甜蜜回忆攒成积分') + '</p></div>' +
+      '<p class="page-sub">' + (editing ? '积分、珍藏值、服装和道具都会保留' : '它会陪你们一起，把甜蜜回忆攒成积分和珍藏值') + '</p></div>' +
       '<div class="card adopt-card">' +
       '<div class="adopt-stage">' + PET.petOnlySvg(previewPet) +
       '<span class="adopt-bubble">' + (ad.species === 'cat' ? '喵～你会选我吗？' : '汪！快带我回家吧') + '</span></div>' +
@@ -2176,13 +2257,13 @@
       '<input class="field-input" data-adopt-field="name" maxlength="8" placeholder="' + meta.defaultName + '" value="' + esc(ad.name || '') + '" aria-label="宠物名字" />' +
       '<button type="button" class="btn btn-primary" data-action="adopt-confirm" style="margin-top:16px">' + (editing ? '就换成这只' : '就是它了，带它回家') + '</button>' +
       (editing ? '<button type="button" class="btn btn-secondary" data-action="pet-readopt-cancel" style="margin-top:10px">还是原来的小家伙</button>' : '') +
-      '<div class="adopt-foot">积分来自上传回忆的「甜蜜指数」 · 服装和道具都在小店里用积分兑换</div>' +
+      '<div class="adopt-foot">用心的回忆攒「珍藏值」解锁服装和房间摆设，攒「积分」换零食和玩具</div>' +
       '</div>' +
       (editing ? '' :
         '<div class="card adopt-how"><div class="rel-name">怎么玩</div>' +
-        '<div class="how-row"><span class="how-ic">' + ICONS.photo + '</span><span><b>上传照片或聊天摘录</b><br>AI 会给出 0-100 的甜蜜指数，并奖励积分与亲密度</span></div>' +
-        '<div class="how-row"><span class="how-ic">' + ICONS.paw + '</span><span><b>用积分装扮它</b><br>换帽子、围巾、玩具和房间摆设，还有小零食可以喂</span></div>' +
-        '<div class="how-row"><span class="how-ic">' + ICONS.people + '</span><span><b>和对象一起养</b><br>绑定后双方赚的积分、买的物品和宠物状态会自动同步</span></div>' +
+        '<div class="how-row"><span class="how-ic">' + ICONS.photo + '</span><span><b>上传照片或聊天摘录</b><br>AI 给出 0-100 甜蜜指数与品质，奖励积分、珍藏值和亲密度</span></div>' +
+        '<div class="how-row"><span class="how-ic">' + ICONS.gem + '</span><span><b>用珍藏值解锁装扮</b><br>服装和房间摆设只涨不花，靠用心的回忆和 TA 的「我也记得」</span></div>' +
+        '<div class="how-row"><span class="how-ic">' + ICONS.coin + '</span><span><b>积分当零花</b><br>换零食喂它、换玩具陪它玩；双方进度会实时同步</span></div>' +
         '</div>') +
       '</div>';
   }
@@ -2191,25 +2272,39 @@
     var pet = state.pet;
     var owned = pet.owned.indexOf(it.id) >= 0;
     var equipped = !!(owned && it.slot && pet.equipped[it.slot] === it.id);
+    var isCharm = !!it.charm;
+    var locked = isCharm && !owned;
     var btn;
+    var kindLabel;
     if (it.kind === 'food') {
       btn = '<button type="button" class="shop-btn is-buy' + (pet.points < it.price ? ' is-short' : '') + '" data-action="shop-item" data-id="' + it.id + '">' +
         ICONS.coin + it.price + ' · 喂它</button>';
-    } else if (!owned) {
-      btn = '<button type="button" class="shop-btn is-buy' + (pet.points < it.price ? ' is-short' : '') + '" data-action="shop-item" data-id="' + it.id + '">' +
-        ICONS.coin + it.price + ' · 兑换</button>';
-    } else if (equipped) {
-      btn = '<button type="button" class="shop-btn is-on" data-action="shop-item" data-id="' + it.id + '">已穿上 · 点此脱下</button>';
+      kindLabel = '零食 · 亲密 +' + it.gain;
+    } else if (it.kind === 'toy') {
+      kindLabel = '玩具 · 积分兑换';
+      if (!owned) {
+        btn = '<button type="button" class="shop-btn is-buy' + (pet.points < it.price ? ' is-short' : '') + '" data-action="shop-item" data-id="' + it.id + '">' +
+          ICONS.coin + it.price + ' · 兑换</button>';
+      } else if (equipped) {
+        btn = '<button type="button" class="shop-btn is-on" data-action="shop-item" data-id="' + it.id + '">已摆上 · 点此收起</button>';
+      } else {
+        btn = '<button type="button" class="shop-btn is-owned" data-action="shop-item" data-id="' + it.id + '">摆上</button>';
+      }
     } else {
-      btn = '<button type="button" class="shop-btn is-owned" data-action="shop-item" data-id="' + it.id + '">' +
-        (it.slot === 'toy' || it.slot === 'decor' ? '摆上' : '穿上') + '</button>';
+      // 服装 / 房间摆设：只认珍藏值解锁，不花积分
+      kindLabel = (it.slot === 'decor' ? '房间摆设' : (PET.SLOT_LABEL[it.slot] || '服装')) + ' · 珍藏值 ' + it.charm;
+      if (locked) {
+        btn = '<button type="button" class="shop-btn is-locked" data-action="shop-item" data-id="' + it.id + '">' +
+          ICONS.gem + it.charm + ' 解锁</button>';
+      } else if (equipped) {
+        btn = '<button type="button" class="shop-btn is-on" data-action="shop-item" data-id="' + it.id + '">' +
+          (it.slot === 'decor' ? '已摆上 · 点此收起' : '已穿上 · 点此脱下') + '</button>';
+      } else {
+        btn = '<button type="button" class="shop-btn is-owned" data-action="shop-item" data-id="' + it.id + '">' +
+          (it.slot === 'decor' ? '摆上' : '穿上') + '</button>';
+      }
     }
-    var kindLabel;
-    if (it.kind === 'wear') kindLabel = (PET.SLOT_LABEL[it.slot] || '服装');
-    else if (it.kind === 'food') kindLabel = '零食 · 亲密 +' + it.gain;
-    else if (it.kind === 'toy') kindLabel = '玩具';
-    else kindLabel = '房间摆设';
-    return '<div class="shop-item' + (equipped ? ' is-equipped' : '') + (owned ? ' is-owned' : '') + '">' +
+    return '<div class="shop-item' + (equipped ? ' is-equipped' : '') + (owned ? ' is-owned' : '') + (locked ? ' is-locked' : '') + '">' +
       '<div class="shop-art">' + PET.itemIcon(it.id) + '</div>' +
       '<div class="shop-info"><div class="shop-name">' + esc(it.name) + '</div>' +
       '<div class="shop-kind">' + esc(kindLabel) + '</div>' +
@@ -2227,7 +2322,7 @@
 
     return '<div class="main-inner pet-page">' +
       '<div class="page-heading"><h1 class="page-title">我们的小宠物</h1>' +
-      '<p class="page-sub">用甜蜜回忆攒积分，把它养得更好</p></div>' +
+      '<p class="page-sub">用心的回忆攒下积分和珍藏值，把它养得更好</p></div>' +
 
       '<div class="pet-stage' + (ui.petAnim === 'happy' ? ' is-happy' : '') + '" id="petStage">' +
       PET.stageSvg(pet) +
@@ -2235,7 +2330,10 @@
       '<div class="pet-stage-top">' +
       '<div class="pet-id"><span class="pet-name">' + esc(pet.name || PET.SPECIES_META[pet.species].defaultName) + '</span>' +
       '<span class="pet-lv">Lv.' + lvl.lv + ' · ' + esc(lvl.title) + '</span></div>' +
-      '<div class="pet-points" aria-label="甜蜜积分">' + ICONS.coin + '<span>' + pet.points + '</span></div>' +
+      '<div class="pet-wallet">' +
+      '<div class="pet-points" aria-label="甜蜜积分" title="甜蜜积分：换零食和玩具">' + ICONS.coin + '<span>' + pet.points + '</span></div>' +
+      '<div class="pet-charm" aria-label="珍藏值" title="珍藏值：解锁服装与房间摆设">' + ICONS.gem + '<span>' + (pet.charm || 0) + '</span></div>' +
+      '</div>' +
       '</div>' +
       '<div class="pet-stage-bottom">' +
       '<div class="aff-row"><span class="aff-label">亲密度 ' + pet.affection + '</span>' +
@@ -2247,25 +2345,28 @@
       '<div class="pet-actions">' +
       '<button type="button" class="pet-action" data-action="pet-touch"><span class="pa-ic">' + ICONS.heart + '</span><span>摸摸它</span></button>' +
       '<button type="button" class="pet-action" data-action="shop-jump" data-tab="prop"><span class="pa-ic">' + ICONS.coin + '</span><span>喂食 · 玩具</span></button>' +
-      '<button type="button" class="pet-action" data-action="shop-jump" data-tab="cloth"><span class="pa-ic">' + ICONS.paw + '</span><span>换装</span></button>' +
+      '<button type="button" class="pet-action" data-action="shop-jump" data-tab="cloth"><span class="pa-ic">' + ICONS.gem + '</span><span>换装</span></button>' +
       '<button type="button" class="pet-action" data-action="pet-rename"><span class="pa-ic">' + ICONS.edit + '</span><span>改名</span></button>' +
       '</div>' +
 
       '<div class="card shop-card" id="shopCard">' +
-      '<div class="row-between" style="margin-bottom:12px"><div><div class="rel-name">甜蜜小店</div>' +
+      '<div class="row-between shop-head" style="margin-bottom:12px"><div class="shop-head-title"><div class="rel-name">甜蜜小店</div>' +
       '<div class="hint shop-live-hint">' + esc(petLiveHint()) + '</div></div>' +
-      '<span class="tag-pill shop-pts">' + ICONS.coin + ' ' + pet.points + '</span></div>' +
+      '<div class="shop-wallet">' +
+      '<span class="tag-pill shop-pts" title="甜蜜积分：换零食和玩具">' + ICONS.coin + ' ' + pet.points + '</span>' +
+      '<span class="tag-pill shop-charm" title="珍藏值：解锁服装与房间摆设">' + ICONS.gem + ' ' + (pet.charm || 0) + '</span>' +
+      '</div></div>' +
       '<div class="shop-tabs" role="tablist">' +
       '<button type="button" class="shop-tab' + (tab === 'cloth' ? ' active' : '') + '" data-action="shop-tab" data-tab="cloth" role="tab" aria-selected="' + (tab === 'cloth') + '">服装</button>' +
       '<button type="button" class="shop-tab' + (tab === 'prop' ? ' active' : '') + '" data-action="shop-tab" data-tab="prop" role="tab" aria-selected="' + (tab === 'prop') + '">道具</button>' +
       '</div>' +
       '<div class="shop-grid">' + itemsHtml + '</div>' +
-      '<div class="hint shop-tip">积分来自用心的回忆：写得越具体、越不重复积分越高；对方点「我也记得」还能一起补发～</div>' +
+      '<div class="hint shop-tip">' + ICONS.gem + ' 珍藏值解锁服装和摆设 · ' + ICONS.coin + ' 积分换零食和玩具<br>都来自用心的回忆与 TA 点「我也记得」～</div>' +
       '</div>' +
 
-      '<button type="button" class="btn btn-secondary" data-action="go-memories">去存一段回忆，赚甜蜜积分</button>' +
-      '<div class="pet-more"><span>积分来自上传回忆的甜蜜指数</span><span>·</span>' +
-      '<button type="button" class="pet-link" data-action="pet-readopt">重新领养（保留积分与物品）</button></div>' +
+      '<button type="button" class="btn btn-secondary" data-action="go-memories">去存一段用心的回忆，攒积分和珍藏值</button>' +
+      '<div class="pet-more"><span>积分与珍藏值来自用心的回忆</span><span>·</span>' +
+      '<button type="button" class="pet-link" data-action="pet-readopt">重新领养（保留积分、珍藏值与物品）</button></div>' +
       '</div>';
   }
 
@@ -2300,7 +2401,7 @@
       '<div class="sub-text">· 绑定对象码请只发给信任的人</div></div>' +
       '<div class="card" style="border:1px solid var(--line);box-shadow:none">' +
       '<div class="rel-name" style="margin-bottom:6px">关于此网页版</div>' +
-      '<div class="hint" style="line-height:1.8">当前为云端实时同步版：两人使用同一绑定对象码后，今日状态、共同回忆与养宠进度自动同步；「今天」页有每日甜蜜任务（每日一问、本周记录 3 天回忆、陪伴任务），完成后积分直接入账；回忆由 AI 评估甜蜜指数与品质（具体度 / 独特性 / 情感浓度），越用心的回忆积分越高，随手记、重复内容只发象征分，同一人 24 小时内多记会递减；对方点「我也记得」可升为共同珍藏并补发积分；积分可在甜蜜小店兑换服装与道具；冷静页语气识别优先使用云端大模型，异常时自动回退本地关键词规则；未接入账号登录与消息推送。</div></div>' +
+      '<div class="hint" style="line-height:1.8">当前为云端实时同步版：两人使用同一绑定对象码后，今日状态、共同回忆与养宠进度自动同步；「今天」页有每日甜蜜任务（每日一问、本周记录 3 天回忆、陪伴任务），完成后积分直接入账；回忆由 AI 评估甜蜜指数与品质（具体度 / 独特性 / 情感浓度），越用心的回忆积分与珍藏值越高，随手记、重复内容只发象征分且不加珍藏值，同一人 24 小时内多记会递减；对方点「我也记得」可升为共同珍藏并补发积分与珍藏值；甜蜜积分可在小店换零食和玩具，珍藏值只涨不花、用来解锁服装与房间摆设；冷静页语气识别优先使用云端大模型，异常时自动回退本地关键词规则；未接入账号登录与消息推送。</div></div>' +
       '</div>';
   }
 
@@ -2394,24 +2495,33 @@
       if (curMem && curMem.sweet) {
         var sw = curMem.sweet;
         var tierTxt = sw.tier ? PET.tierLabel(sw.tier) : '';
+        var qq = Number(sw.quality) > 0 ? Number(sw.quality) : (Number(sw.score) || 0);
+        var swTier = sw.tier || PET.sweetTier(qq);
+        var charmNow = PET.charmOfSweet(sw);
+        var charmFull = Number(sw.coef) === 0 ? 0 : PET.charmFor(qq, swTier, true);
+        var charmBonus = sw.resonance ? 0 : Math.max(0, charmFull - charmNow);
+        var charmTxt = charmNow > 0 ? ' · 珍藏值 +' + charmNow : '';
         var line2 = '';
         var side = '';
         if (sw.resonance) {
-          line2 = 'TA 也记得这段 · 已入账 +' + sw.points + ' 积分';
+          line2 = 'TA 也记得这段 · 已入账 +' + sw.points + ' 积分' + charmTxt;
           side = '<span class="sweet-gem">' + ICONS.heart + ' 共同珍藏</span>';
         } else if (sw.tier === 'dup') {
-          line2 = (sw.dupOf ? '和「' + esc(sw.dupOf) + '」很像 · ' : '和已有回忆很像 · ') + '象征分 +' + sw.points + ' 积分';
+          line2 = (sw.dupOf ? '和「' + esc(sw.dupOf) + '」很像 · ' : '和已有回忆很像 · ') + '象征分 +' + sw.points + ' 积分，不加珍藏值';
         } else if (sw.coef < 1) {
-          line2 = '今天记录较多，积分按 ' + Math.round(sw.coef * 100) + '% 计 · 已入账 +' + sw.points + ' 积分';
+          line2 = '今天记录较多，积分按 ' + Math.round(sw.coef * 100) + '% 计 · 已入账 +' + sw.points + ' 积分' + (sw.coef === 0 ? '，不加珍藏值' : charmTxt);
         } else if (sw.bonus > 0) {
           if (memoryOwner(curMem) === mySlot()) {
-            line2 = '已入账 +' + sw.points + ' 积分 · 等 TA 点「我也记得」再补 +' + sw.bonus;
+            line2 = '已入账 +' + sw.points + ' 积分' + charmTxt + ' · 等 TA 点「我也记得」再补 +' + sw.bonus + ' 积分' +
+              (charmBonus > 0 ? '和 +' + charmBonus + ' 珍藏值' : '');
           } else {
-            line2 = '已入账 +' + sw.points + ' 积分 · 你点「我也记得」可一起领 +' + sw.bonus;
+            line2 = '已入账 +' + sw.points + ' 积分' + charmTxt + ' · 点「我也记得」还能一起领 +' + sw.bonus + ' 积分' +
+              (charmBonus > 0 ? '、+' + charmBonus + ' 珍藏值' : '');
             side = '<button type="button" class="btn btn-primary btn-sm" data-action="resonate" data-id="' + esc(d.id) + '">我也记得 +' + sw.bonus + '</button>';
           }
         } else {
-          line2 = '已入账 +' + sw.points + ' 积分' + (sw.tier === 'casual' ? ' · 随手记，试试补点细节' : '') +
+          line2 = '已入账 +' + sw.points + ' 积分' + charmTxt +
+            (sw.tier === 'casual' ? ' · 随手记，不加珍藏值，试试补点细节' : '') +
             (sw.engine ? ' · ' + esc(sw.engine) : '');
         }
         sweetHtml = '<div class="sweet-strip' + (sw.resonance ? ' is-treasure' : '') + '">' +
@@ -2422,12 +2532,12 @@
       } else if (curMem) {
         sweetHtml = '<div class="sweet-strip is-todo">' +
           '<div class="grow"><div class="sweet-strip-title">这段回忆还没测过甜蜜指数</div>' +
-          '<div class="hint">测一测可领积分与亲密度，每段回忆只奖励一次</div></div>' +
+          '<div class="hint">测一测可领积分、珍藏值与亲密度，每段回忆只奖励一次</div></div>' +
           '<button type="button" class="btn btn-primary btn-sm" data-action="score-memory" data-id="' + esc(d.id) + '">测测看</button></div>';
       }
     } else {
       sweetHtml = '<div class="sweet-inline-hint">' + ICONS.heart +
-        '<span>保存后 AI 会识别甜蜜指数：写得越具体、越不重复，积分越高；敷衍或重复的只发象征分</span></div>';
+        '<span>保存后 AI 会识别甜蜜指数与品质：写得越具体、越不重复，积分和珍藏值越高；敷衍或重复的不加珍藏值</span></div>';
     }
     openModal(
       '<div class="modal" role="dialog" aria-modal="true" aria-labelledby="editTitle">' +
@@ -2716,7 +2826,7 @@
       toast('已经同步到你们一起养的小宠物啦', 3200);
       petPull().then(function () { if ((ui.tab === 'pet' || ui.tab === 'today') && !ui.modal) renderAll(); });
     } else if (editing) {
-      toast('已经换成 ' + (state.pet.name || name) + '，积分和物品都在', 3200);
+      toast('已经换成 ' + (state.pet.name || name) + '，积分、珍藏值和物品都在', 3200);
     } else {
       toast((state.pet.name || name) + ' 跟你回家啦，先摸摸它的头吧', 3400);
     }
@@ -2725,7 +2835,9 @@
   function shopFail(res, item) {
     if (res.code === 'not_enough') {
       var need = res.need != null ? res.need : Math.max(0, (item ? item.price : 0) - state.pet.points);
-      toast('积分还差 ' + Math.max(0, need) + '，去存一段甜蜜回忆赚积分吧', 3400);
+      toast('甜蜜积分还差 ' + Math.max(0, need) + '，做每日任务或存用心的回忆都能赚积分', 3600);
+    } else if (res.code === 'charm_only') {
+      toast('服装和房间摆设要用珍藏值解锁，积分留着换零食和玩具吧', 3600);
     } else if (res.code === 'offline') {
       toast('云端暂时连不上，已先记在本机，稍后自动同步', 3200);
     } else {
@@ -2749,6 +2861,21 @@
       toast(item.name + ' 已喂给它，亲密度 +' + fr.gain + '，积分 -' + item.price, 2800);
       return;
     }
+    if (item.charm) {
+      // 服装 / 房间摆设：只认珍藏值解锁，不花积分
+      if (state.pet.owned.indexOf(id) < 0) {
+        var needCharm = Math.max(0, item.charm - (state.pet.charm || 0));
+        toast('「' + item.name + '」需要珍藏值 ' + item.charm + ' 解锁，还差 ' + needCharm + '。用心的回忆会加珍藏值，TA 点「我也记得」还会加成～', 3800);
+        return;
+      }
+      var clothOn = !!(item.slot && state.pet.equipped[item.slot] === id);
+      var cres = petCommit(clothOn ? { t: 'unequip', slot: item.slot } : { t: 'equip', itemId: id });
+      if (!cres.ok) { toast(petErrText(cres.code), 2800); return; }
+      renderAll();
+      if (clothOn) sayPet(item.slot === 'decor' ? '收起来啦？那换一件摆吧～' : '不穿这个啦？那换一件吧～', 3000);
+      else sayPet(item.slot === 'decor' ? '哇！' + item.name + '，房间更好看了！' : '喜欢' + item.name + '！谢谢你～', 3200);
+      return;
+    }
     var owned = state.pet.owned.indexOf(id) >= 0;
     if (!owned) {
       var br = petCommit({ t: 'buy', itemId: id });
@@ -2756,11 +2883,10 @@
       petCommit({ t: 'equip', itemId: id });
       ui.petAnim = 'happy';
       renderAll();
-      if (item.slot === 'toy' || item.slot === 'decor') sayPet('哇！' + item.name + '，我好喜欢！', 3600);
-      else sayPet('新' + (PET.SLOT_LABEL[item.slot] || '衣服') + '！好看吗？', 3600);
+      sayPet('哇！' + item.name + '，我好喜欢！', 3600);
       burstHeartsById('petStage', 6);
       resetPetAnim(900);
-      toast('兑换成功！' + item.name + ' 已为它换上，积分 -' + item.price + '，剩余 ' + state.pet.points, 3200);
+      toast('用 ' + item.price + ' 积分换到了 ' + item.name + '，已摆上，剩余 ' + state.pet.points, 3200);
       return;
     }
     var isOn = !!(item.slot && state.pet.equipped[item.slot] === id);
@@ -2768,7 +2894,7 @@
     var res = petCommit(op);
     if (!res.ok) { toast(petErrText(res.code), 2800); return; }
     renderAll();
-    if (isOn) sayPet('不穿这个啦？那换一件吧～', 3000);
+    if (isOn) sayPet('不玩这个啦？那换一个吧～', 3000);
     else sayPet('喜欢' + item.name + '！谢谢你～', 3200);
   }
 
@@ -3133,6 +3259,7 @@
   });
   window.addEventListener('focus', function () { if (cloud) { livePull(); petPull(); } });
 
+  grantLegacyCharm();
   renderAll();
   initCloud();
   if (!cloud) {
