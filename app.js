@@ -99,6 +99,75 @@
     return Math.max(0, Math.floor(Math.abs(((b || new Date()).getTime() - start.getTime()) / DAY)));
   }
 
+  /* ---------- 纪念日：在一起的天数 + 下一个纪念日倒数 ---------- */
+  function parseYmd(str) {
+    var m = /^(\d{4})[-.](\d{1,2})[-.](\d{1,2})$/.exec(String(str || '').trim());
+    if (!m) return null;
+    var d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    if (d.getFullYear() !== Number(m[1]) || d.getMonth() !== Number(m[2]) - 1 || d.getDate() !== Number(m[3])) return null;
+    return d;
+  }
+
+  function dayDiff(a, b) {
+    return Math.round((Date.UTC(b.getFullYear(), b.getMonth(), b.getDate()) - Date.UTC(a.getFullYear(), a.getMonth(), a.getDate())) / DAY);
+  }
+
+  function startOfToday() {
+    var n = new Date();
+    return new Date(n.getFullYear(), n.getMonth(), n.getDate());
+  }
+
+  function fmtDotDate(d) {
+    function p(n) { return n < 10 ? '0' + n : String(n); }
+    return d.getFullYear() + '.' + p(d.getMonth() + 1) + '.' + p(d.getDate());
+  }
+
+  // 在一起的第几天（开始当天算第 1 天）；未设置或日期在未来返回 0
+  function togetherDays(anniv) {
+    var s = parseYmd(anniv);
+    if (!s) return 0;
+    var elapsed = dayDiff(s, startOfToday());
+    return elapsed < 0 ? 0 : elapsed + 1;
+  }
+
+  function nextAnniversary(start, today0) {
+    var dayNoToday = dayDiff(start, today0) + 1;
+    var best = null;
+    function consider(date, label, dayNo) {
+      var diff = dayDiff(today0, date);
+      if (diff < 0) return;
+      if (!best || diff < best.daysLeft) best = { date: date, label: label, dayNo: dayNo, daysLeft: diff };
+    }
+    var maxDay = dayNoToday + 4200;
+    // 每个 100 天 + 520 天 + 1314 天（只算未来约 11 年内）
+    for (var n = Math.max(100, Math.floor((dayNoToday - 1) / 100) * 100 + 100); n <= maxDay; n += 100) {
+      consider(new Date(start.getFullYear(), start.getMonth(), start.getDate() + (n - 1)), n + ' 天纪念日', n);
+    }
+    [520, 1314].forEach(function (n) {
+      if (n >= dayNoToday && n <= maxDay) {
+        consider(new Date(start.getFullYear(), start.getMonth(), start.getDate() + (n - 1)), n + ' 天纪念日', n);
+      }
+    });
+    // 周年纪念日
+    for (var k = 1; k <= 30; k += 1) {
+      var yd = new Date(start.getFullYear() + k, start.getMonth(), start.getDate());
+      var left = dayDiff(today0, yd);
+      if (left < 0) continue;
+      if (left > 4200) break;
+      consider(yd, k + ' 周年纪念日', dayDiff(start, yd) + 1);
+    }
+    return best;
+  }
+
+  function anniversaryInfo() {
+    var start = parseYmd(state.profile.anniversary);
+    if (!start) return null;
+    var today0 = startOfToday();
+    var elapsed = dayDiff(start, today0);
+    if (elapsed < 0) return { started: false, startDate: start, startsIn: -elapsed };
+    return { started: true, startDate: start, today: today0, elapsed: elapsed, dayNo: elapsed + 1, next: nextAnniversary(start, today0) };
+  }
+
   function uid() {
     return 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
   }
@@ -2285,6 +2354,96 @@
     return Object.keys(days).length;
   }
 
+  // 周日回顾：统计本周（周一至周日）一起留下的小事；只在周日显示
+  function weeklyRecap() {
+    if (!PET) return null;
+    var today = PET.todayStr();
+    var td = parseYmd(today);
+    if (!td || td.getDay() !== 0) return null;
+    var ws = weekStartStr(today);
+    var wsD = parseYmd(ws);
+    if (!wsD) return null;
+    var startTs = wsD.getTime();
+    var endD = new Date(td.getFullYear(), td.getMonth(), td.getDate() + 1);
+    var endTs = endD.getTime();
+    var memIds = {};
+    var sweetest = null;
+    state.memories.forEach(function (m) {
+      if (!m || /^demo-/.test(String(m.id || ''))) return;
+      var inWeek = (m.createdAt && m.createdAt >= startTs && m.createdAt < endTs) ||
+        (m.sweet && m.sweet.at && m.sweet.at >= startTs && m.sweet.at < endTs);
+      if (!inWeek) return;
+      memIds[m.id] = 1;
+      if (m.sweet && Number(m.sweet.score) > 0) {
+        var sc = Number(m.sweet.score) || 0;
+        if (!sweetest || sc > sweetest.score) {
+          sweetest = {
+            id: m.id, title: m.title || '一段回忆', score: sc,
+            resonated: !!(m.sweet.resonance || m.sweet.tier === 'treasure')
+          };
+        }
+      }
+    });
+    var chatCount = 0;
+    ((state.chat && state.chat.messages) || []).forEach(function (msg) {
+      var at = Number(msg && msg.at) || 0;
+      if (at >= startTs && at < endTs) chatCount += 1;
+    });
+    var log = state.pet.taskLog || {};
+    var taskCount = 0;
+    var taskPoints = 0;
+    Object.keys(log).forEach(function (k) {
+      var day = String(k).slice(0, 10);
+      if (day >= ws && day <= today) {
+        var v = Number(log[k]) || 0;
+        if (v > 0) { taskCount += 1; taskPoints += v; }
+      }
+    });
+    return {
+      ws: ws, we: today,
+      memCount: Object.keys(memIds).length,
+      recordDays: recordDays(),
+      chatCount: chatCount,
+      taskCount: taskCount, taskPoints: taskPoints,
+      sweetest: sweetest
+    };
+  }
+
+  function weeklyRecapHtml() {
+    var w = weeklyRecap();
+    if (!w) return '';
+    var rangeTxt = w.ws.slice(5).replace('-', '.') + ' – ' + w.we.slice(5).replace('-', '.');
+    var nothing = !w.memCount && !w.chatCount && !w.taskCount;
+    var html = '<div class="card recap-card" id="weeklyRecap">' +
+      '<div class="row-between recap-head">' +
+      '<div><div class="rel-name">这一周，你们一起走过的</div>' +
+      '<div class="hint">本周 ' + esc(rangeTxt) + '</div></div>' +
+      '<span class="tag-pill">' + ICONS.heart + ' 周日回顾</span></div>';
+    if (nothing && !w.sweetest) {
+      html += '<div class="recap-empty">这周还没留下什么。今天一起存一段回忆，或对 TA 说句晚安，就是很好的开始。</div>' +
+        '<div class="recap-acts">' +
+        '<button type="button" class="btn btn-secondary btn-sm" data-action="upload-photo">存一段回忆</button>' +
+        '<button type="button" class="btn btn-secondary btn-sm" data-action="go-chat">去和 TA 说晚安</button>' +
+        '</div>';
+    } else {
+      html += '<div class="recap-grid">' +
+        '<div class="recap-stat' + (w.memCount ? '' : ' is-zero') + '"><b>' + w.memCount + '</b><span>段新回忆</span></div>' +
+        '<div class="recap-stat' + (w.recordDays ? '' : ' is-zero') + '"><b>' + Math.min(w.recordDays, 7) + '</b><span>天有记录</span></div>' +
+        '<div class="recap-stat' + (w.chatCount ? '' : ' is-zero') + '"><b>' + w.chatCount + '</b><span>句悄悄话</span></div>' +
+        '<div class="recap-stat' + (w.taskPoints ? '' : ' is-zero') + '"><b>+' + w.taskPoints + '</b><span>任务积分</span></div>' +
+        '</div>';
+      if (w.sweetest) {
+        html += '<div class="recap-sweet" data-action="memory-detail" data-id="' + esc(w.sweetest.id) + '" role="button" tabindex="0">' +
+          '<span class="recap-sweet-ic">' + ICONS.heart + '</span>' +
+          '<span class="grow"><span class="recap-sweet-title truncate">本周最甜：「' + esc(w.sweetest.title) + '」</span>' +
+          '<span class="recap-sweet-sub">甜度 ' + w.sweetest.score + (w.sweetest.resonated ? ' · 共同珍藏' : '') + '</span></span>' +
+          '<span class="chevron">' + ICONS.chevron + '</span></div>';
+      }
+      html += '<div class="hint recap-foot">记录不需要天天坚持；这一周有你们在，就已经很好。</div>';
+    }
+    return html + '</div>';
+  }
+
   function dailyAutoDone(key) {
     var today = PET ? PET.todayStr() : '';
     if (!today) return false;
@@ -2473,10 +2632,58 @@
     }
   }
 
+  /* ---------- 渲染：纪念日头图（在一起第 N 天 + 下一个纪念日倒数） ---------- */
+  function renderAnnivCard() {
+    var p = state.profile;
+    var info = anniversaryInfo();
+    if (!info || !info.started) {
+      var futureTxt = info && !info.started
+        ? '距离 ' + fmtDotDate(info.startDate) + ' 还有 ' + info.startsIn + ' 天'
+        : '和 ' + (p.partnerName || 'TA') + ' 从哪天开始？';
+      var sinceTxt = info && !info.started ? '纪念日还在未来，到那天再一起开始倒数' : '设置纪念日与绑定对象码，一起数着日子';
+      return '<div class="card anniv-card is-unbound" data-action="bind-open" role="button" tabindex="0">' +
+        '<div class="anniv-main"><div class="anniv-kicker">还没记下开始的那天</div>' +
+        '<div class="anniv-unbound">' + esc(futureTxt) + '</div>' +
+        '<div class="anniv-since">' + esc(sinceTxt) + '</div></div>' +
+        '<span class="tag-pill">去设置</span></div>';
+    }
+    var next = info.next;
+    var isToday = !!(next && next.daysLeft === 0);
+    var nextHtml = '';
+    if (next) {
+      if (isToday) {
+        nextHtml = '<div class="anniv-next is-today">' +
+          '<span class="anniv-next-ic">' + ICONS.heart + '</span>' +
+          '<div class="anniv-next-main"><div class="anniv-next-title">今天就是 <b>' + esc(next.label) + '</b></div>' +
+          '<div class="anniv-next-sub">' + esc(fmtDotDate(next.date)) + ' · 抱一抱 TA，说声「谢谢你在」</div></div></div>';
+      } else {
+        var pct = Math.max(4, Math.min(100, Math.round(info.dayNo / next.dayNo * 100)));
+        nextHtml = '<div class="anniv-next">' +
+          '<span class="anniv-next-ic">' + ICONS.heart + '</span>' +
+          '<div class="anniv-next-main">' +
+          '<div class="anniv-next-title">距离 <b>' + esc(next.label) + '</b> 还有 <b>' + next.daysLeft + '</b> 天</div>' +
+          '<div class="anniv-bar" aria-hidden="true"><i style="width:' + pct + '%"></i></div>' +
+          '<div class="anniv-next-sub">' + esc(fmtDotDate(next.date)) + ' · 在一起第 ' + next.dayNo + ' 天</div>' +
+          '</div></div>';
+      }
+    }
+    var status = p.paired
+      ? '<span class="anniv-badge is-ok">' + ICONS.check + '已绑定</span>'
+      : '<span class="tag-pill">去绑定</span>';
+    var code = p.paired && p.bindCode ? '<span class="anniv-code">绑定对象码 ' + esc(p.bindCode) + '</span>' : '';
+    return '<div class="card anniv-card" data-action="bind-open" role="button" tabindex="0" aria-label="在一起第 ' + info.dayNo + ' 天，查看纪念日与绑定">' +
+      '<div class="anniv-top">' +
+      '<div><div class="anniv-kicker">和 ' + esc(p.partnerName || 'TA') + ' · 在一起的第</div>' +
+      '<div class="anniv-daynum">' + info.dayNo + '<span>天</span></div></div>' +
+      status +
+      '</div>' +
+      nextHtml +
+      '<div class="anniv-foot"><span>从 ' + esc(fmtDotDate(info.startDate)) + ' 到 ' + esc(fmtDotDate(info.today)) + '</span>' + code + '</div>' +
+      '</div>';
+  }
+
   /* ---------- 渲染：今天 ---------- */
   function renderToday() {
-    var p = state.profile;
-    var days = p.bound ? daysBetween(p.anniversary) : 0;
     var latest = state.memories.slice().sort(function (a, b) { return (b.createdAt || 0) - (a.createdAt || 0); })[0];
     var cover = latest ? coverOf(latest) : '';
     var summary = latest
@@ -2487,14 +2694,7 @@
       '<div class="page-heading"><div class="greeting">' + esc(greeting(new Date())) + '</div>' +
       '<h1 class="page-title">今天，也好好说话</h1></div>' +
 
-      '<div class="card rel-card" data-action="bind-open" role="button" tabindex="0">' +
-      '<span class="avatar-circle">' + ICONS.people + '</span>' +
-      '<span class="grow"><span class="rel-name">' + (p.bound ? '已和 ' + esc(p.partnerName) + ' 一起' : '还没有绑定亲密对象') + '</span>' +
-      '<div class="sub-text">' + (p.bound
-        ? '在一起的第 ' + days + ' 天 · ' + (p.paired ? '绑定对象码 ' + esc(p.bindCode) : '未设置绑定对象码')
-        : '设置称呼与纪念日，输入绑定对象码即可绑定') + '</div></span>' +
-      (p.paired ? '<span class="badge-check">' + ICONS.check + '</span>' : '<span class="tag-pill">去绑定</span>') +
-      '</div>' +
+      renderAnnivCard() +
 
       '<div class="card mood-card"><div class="mood-title">此刻心情怎么样</div><div class="mood-row">' +
       MOODS.map(function (m, i) {
@@ -2508,6 +2708,8 @@
       renderTodayPair() +
 
       renderDailyCard() +
+
+      weeklyRecapHtml() +
 
       '<button type="button" class="btn btn-primary" data-action="go-chat">' + ICONS.chat + '有话想说？去「对话」让 AI 看看再发</button>';
 
@@ -2526,21 +2728,13 @@
         '<button type="button" class="btn btn-secondary" data-action="upload-photo">去存回忆</button></div>';
     }
 
-    if (isDesktop()) {
-      html += '<div class="card" style="margin-top:20px"><div class="rel-name" style="margin-bottom:14px">这一周，你们一起走过的</div>' +
-        '<div class="timeline">' +
-        '<div><div class="timeline-day">周一</div><div class="timeline-text">存入 3 张海边的照片</div></div>' +
-        '<div><div class="timeline-day">周三</div><div class="timeline-text">认真写下了一段想说的话</div></div>' +
-        '<div><div class="timeline-day">今天</div><div class="timeline-text">互相说了一句好好说话</div></div>' +
-        '</div></div>';
-    }
     return html + '</div>';
   }
 
   /* ---------- 渲染：回忆库 ---------- */
   function renderMemories() {
     var p = state.profile;
-    var days = p.bound ? daysBetween(p.anniversary) : 0;
+    var days = p.bound ? togetherDays(p.anniversary) : 0;
     var list = state.memories.slice().sort(function (a, b) { return (b.createdAt || 0) - (a.createdAt || 0); });
 
     var html = '<div class="main-inner">' +
@@ -2988,7 +3182,7 @@
     var p = state.profile;
     var d = ui.bindDraft;
     if (!d) return;
-    var days = p.bound ? daysBetween(p.anniversary) : 0;
+    var days = p.bound ? togetherDays(p.anniversary) : 0;
     var body =
       '<div class="hint" style="line-height:1.7">两人输入同一个 6 位绑定对象码即完成绑定；今日状态、共同回忆与悄悄话会自动实时同步。</div>' +
       (p.paired
