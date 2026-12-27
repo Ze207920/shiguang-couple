@@ -6,6 +6,9 @@
  * 可点「用这个说法」换成更温和的一句再发送；AI 不会自动分析、更不会自动发送；
  * 周日回顾里可点「生成周报」让 AI 根据本周统计与回忆标题写一份关系小报（不发送聊天原文）；
  * 回忆页可把回忆生成本地纪念长图或可打印的纪念小册；
+ * 云相册汇总全部回忆照片并可放大保存；回忆支持语音（随回忆一起同步）；
+ * 「默契小游戏」每天 3 题，双方答案存为 type:'game' 条目实时揭晓；「关系成长」提供专家主题小课；
+ * 轮询采用增量应用（按条目指纹跳过未变内容）、按区域局部刷新，并只在数据确有变化时写本地存储；
  * 已移除独立「冷静」页与共享包导入/导出（数据备份包）；未接入账号登录与消息推送。
  */
 (function () {
@@ -15,6 +18,7 @@
   var DAY = 24 * 60 * 60 * 1000;
   var POLL_MS = 4000;
   var PET = window.SGPet || null;
+  var GROWTH = window.SGGrowth || null;
 
   // 仅含可公开的客户端配置，服务端按 Origin 校验
   var CLOUD_CONFIG = {
@@ -42,6 +46,9 @@
     send: '<svg class="icon-inline" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"><path d="M17.2 3.1L9.4 10.9M17.2 3.1l-5 13.4-2.8-5.6-5.6-2.8z"/></svg>',
     book: '<svg class="icon-inline" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"><path d="M10 5.2C8.4 3.9 5.9 3.6 3.2 4v11.2c2.7-.4 5.2-.1 6.8 1.2 1.6-1.3 4.1-1.6 6.8-1.2V4c-2.7-.4-5.2-.1-6.8 1.2z"/><path d="M10 5.2v11.2"/></svg>',
     download: '<svg class="icon-inline" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.2v9.2M6.4 9.2L10 12.8l3.6-3.6M3.6 15.9h12.8"/></svg>',
+    mic: '<svg class="icon-inline" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="7.1" y="2.6" width="5.8" height="9.2" rx="2.9"/><path d="M4.4 9.4a5.6 5.6 0 0 0 11.2 0M10 15v2.5M7.3 17.5h5.4"/></svg>',
+    game: '<svg class="icon-inline" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2.4" y="4" width="7.2" height="7.2" rx="1.7"/><circle cx="6" cy="7.6" r=".9" fill="currentColor" stroke="none"/><rect x="10.4" y="8.8" width="7.2" height="7.2" rx="1.7"/><path d="M12.6 11.4h2.8M14 10v2.8"/><circle cx="12.1" cy="8.8" r=".7" fill="currentColor" stroke="none"/><circle cx="15.9" cy="5.2" r=".7" fill="currentColor" stroke="none"/></svg>',
+    back: '<svg class="icon-inline" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4.5L6.5 10 12 15.5"/></svg>',
     spark: '<svg class="icon-inline" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"><path d="M10 2.6l1.55 4.25L15.8 8.4l-4.25 1.55L10 14.2l-1.55-4.25L4.2 8.4l4.25-1.55z"/><path d="M15.6 13.2l.65 1.75 1.75.65-1.75.65-.65 1.75-.65-1.75-1.75-.65 1.75-.65z"/></svg>',
     chevron: '<svg class="icon-inline" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5l4.5 4.5L6 12.5"/></svg>'
   };
@@ -223,6 +230,8 @@
       lastAnalysis: null,
       chat: freshChat(),
       chatDraft: '',
+      game: freshGame(),
+      growth: freshGrowth(),
       weeklyReport: null,
       remindCursor: 0,
       live: freshLive(),
@@ -311,6 +320,104 @@
     return out;
   }
 
+  /* ---------- 每日默契小游戏（与回忆共用绑定空间的 type:'game' 条目） ---------- */
+  function freshGame() {
+    return { items: [] };
+  }
+
+  function gameId(day, round, slot) {
+    return 'g' + String(day || '').replace(/-/g, '') + 'r' + round + (slot === 'b' ? 'b' : 'a');
+  }
+
+  // id 形如 g20261227r1a；同一天同一题每人只有一个答案，天然幂等
+  function safeGame(raw) {
+    if (!raw || typeof raw !== 'object' || raw.type !== 'game') return null;
+    var id = typeof raw.id === 'string' ? raw.id : '';
+    var m = /^g(\d{4})(\d{2})(\d{2})r([1-3])([ab])$/.exec(id);
+    if (!m) return null;
+    var day = m[1] + '-' + m[2] + '-' + m[3];
+    var by = m[5] === 'b' ? 'b' : 'a';
+    var choice = String(raw.choice || '').toUpperCase();
+    if (!/^[A-C]$/.test(choice)) return null;
+    return {
+      id: id, type: 'game', day: day, round: Number(m[4]),
+      q: String(raw.q || '').slice(0, 20),
+      choice: choice, by: by, at: Math.max(0, Number(raw.at) || 0)
+    };
+  }
+
+  function normalizeGame(raw) {
+    var out = freshGame();
+    if (!raw || typeof raw !== 'object' || !Array.isArray(raw.items)) return out;
+    var seen = {};
+    raw.items.forEach(function (x) {
+      if (!x || typeof x !== 'object') return;
+      var g = safeGame(x);
+      if (!g || seen[g.id]) return;
+      seen[g.id] = true;
+      out.items.push({
+        id: g.id, type: 'game', day: g.day, round: g.round, q: g.q,
+        choice: g.choice, by: g.by, at: g.at || Date.now(),
+        ackRev: Math.max(0, Number(x.ackRev) || 0),
+        local: !!x.local, failed: !!x.local
+      });
+    });
+    out.items.sort(gameSort);
+    return out;
+  }
+
+  function gameSort(a, b) {
+    if ((a.day || '') !== (b.day || '')) return a.day < b.day ? -1 : 1;
+    if ((a.round || 0) !== (b.round || 0)) return (a.round || 0) - (b.round || 0);
+    return a.by < b.by ? -1 : a.by > b.by ? 1 : 0;
+  }
+
+  function trimGame() {
+    if (!state.game || !Array.isArray(state.game.items)) return;
+    state.game.items.sort(gameSort);
+    if (state.game.items.length > 180) state.game.items = state.game.items.slice(-180);
+  }
+
+  /* ---------- 回忆语音（随回忆存在绑定空间里，不上传到第三方） ---------- */
+  function normalizeVoice(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    var data = typeof raw.data === 'string' ? raw.data : '';
+    if (data.length > 300000) return null;
+    var m = /^data:audio\/([a-z0-9.+-]+);base64,([A-Za-z0-9+/=]+)$/i.exec(data);
+    if (!m) return null;
+    var mime = 'audio/' + m[1].toLowerCase();
+    return {
+      data: data,
+      mime: mime,
+      dur: Math.max(0, Math.min(30, Math.round(Number(raw.dur) || 0))),
+      at: Math.max(0, Number(raw.at) || 0)
+    };
+  }
+
+  /* ---------- 关系成长（纯本地学习进度） ---------- */
+  function freshGrowth() {
+    return { read: {}, saved: {}, tried: {} };
+  }
+
+  function normalizeGrowth(raw) {
+    var out = freshGrowth();
+    if (!raw || typeof raw !== 'object') return out;
+    function pickMap(src) {
+      var m = {};
+      if (!src || typeof src !== 'object') return m;
+      Object.keys(src).forEach(function (id) {
+        if (GROWTH && !GROWTH.byId(id)) return;
+        var v = Number(src[id]) || 0;
+        if (v > 0) m[id] = v;
+      });
+      return m;
+    }
+    out.read = pickMap(raw.read);
+    out.saved = pickMap(raw.saved);
+    out.tried = pickMap(raw.tried);
+    return out;
+  }
+
   function freshTodayStatus(mine) {
     return {
       date: inputDate(new Date()),
@@ -345,6 +452,17 @@
       parsed.lastAnalysis = null;
       parsed.weeklyReport = normalizeWeeklyReport(parsed.weeklyReport);
       parsed.chat = normalizeChat(parsed.chat);
+      // 旧数据/手工改过的本地数据：语音字段不合规就去掉，避免坏数据随回忆再次同步出去
+      parsed.memories.forEach(function (mm) {
+        if (!mm || typeof mm !== 'object') return;
+        if (mm.voice !== undefined) {
+          var nv = normalizeVoice(mm.voice);
+          if (nv) mm.voice = nv; else delete mm.voice;
+        }
+        if (mm.updatedAt !== undefined) mm.updatedAt = Math.max(0, Number(mm.updatedAt) || 0);
+      });
+      parsed.game = normalizeGame(parsed.game);
+      parsed.growth = normalizeGrowth(parsed.growth);
       var legacyCalmDraft = typeof parsed.calmDraft === 'string' ? parsed.calmDraft.slice(0, 500) : '';
       parsed.chatDraft = typeof parsed.chatDraft === 'string' ? parsed.chatDraft.slice(0, 500) : (legacyCalmDraft || '');
       delete parsed.calmDraft;
@@ -388,7 +506,11 @@
     petSay: null,
     petAnim: '',
     renameDraft: null,
-    quiz: null
+    quiz: null,
+    memView: 'list',
+    albumView: null,
+    gameOpen: false,
+    growth: null
   };
 
   function saveState() {
@@ -401,6 +523,8 @@
         todayStatus: state.todayStatus,
         chat: state.chat,
         chatDraft: state.chatDraft,
+        game: state.game,
+        growth: state.growth,
         weeklyReport: state.weeklyReport,
         remindCursor: state.remindCursor,
         live: state.live,
@@ -425,6 +549,8 @@
   var liveTimer = null;
   var pulling = false;
   var pendingWrites = {};
+  // 轮询增量缓存：id -> 上次已处理的云端条目指纹（只存指纹，不重复存照片/语音原文）
+  var cloudItemCache = {};
 
   function cloudReady() {
     return !!(cloud && cloud.database && typeof cloud.database.rpc === 'function');
@@ -521,8 +647,8 @@
       if (res.ok) {
         if (typeof res.items_rev === 'number') state.live.itemsRev = res.items_rev;
         if (item && action === 'upsert') {
-          // 悄悄话不进入回忆的 cloudIds，回忆的删除对账不受影响
-          if (item.type !== 'chat' && state.live.cloudIds.indexOf(item.id) < 0) state.live.cloudIds.push(item.id);
+          // 悄悄话与游戏答案不进入回忆的 cloudIds，回忆的删除对账不受影响
+          if (item.type !== 'chat' && item.type !== 'game' && state.live.cloudIds.indexOf(item.id) < 0) state.live.cloudIds.push(item.id);
         } else if (item && action === 'delete') {
           state.live.cloudIds = state.live.cloudIds.filter(function (x) { return x !== item.id; });
         }
@@ -593,20 +719,46 @@
     return '';
   }
 
+  // 轻量指纹：用于轮询时跳过未变化的云端条目（不保留原文，避免重复占内存）
+  function cloudHash(text) {
+    var s = String(text || '');
+    var h = 2166136261;
+    for (var i = 0; i < s.length; i += 1) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return (h >>> 0).toString(36) + ':' + s.length;
+  }
+
+  function cloudItemSig(m) {
+    try { return cloudHash(JSON.stringify(m)); } catch (err) { return ''; }
+  }
+
   function mergeCloudItems(items, pullRev) {
-    if (!Array.isArray(items)) return false;
-    var changed = false;
+    var out = { changed: false, mem: false, chat: false, game: false };
+    if (!Array.isArray(items)) return out;
+    var memChanged = false;
     var index = {};
     var memItems = [];
     var chatItems = [];
+    var gameItems = [];
+    var incomingIds = {};
+    var nextCache = {};
     items.forEach(function (m) {
-      if (m && typeof m === 'object' && m.type === 'chat') chatItems.push(m);
-      else memItems.push(m);
+      if (!m || typeof m !== 'object' || typeof m.id !== 'string') return;
+      if (m.type === 'chat') { chatItems.push(m); return; }
+      if (m.type === 'game') { gameItems.push(m); return; }
+      incomingIds[m.id] = true;
+      var sig = cloudItemSig(m);
+      if (sig && cloudItemCache[m.id] === sig) {
+        nextCache[m.id] = sig;
+        return; // 未变化的回忆：跳过照片/语音校验与字段比对
+      }
+      memItems.push({ raw: m, sig: sig });
     });
     state.memories.forEach(function (m, i) { index[m.id] = i; });
-    var incomingIds = {};
-    memItems.forEach(function (m) {
-      if (!m || typeof m !== 'object' || typeof m.id !== 'string') return;
+    memItems.forEach(function (entry) {
+      var m = entry.raw;
       var safe = {
         id: m.id,
         title: String(m.title || '一段共同回忆').slice(0, 30),
@@ -616,26 +768,31 @@
           : [],
         photos: safePhotos(m.photos),
         author: String(m.author || '对方').slice(0, 16),
-        createdAt: Number(m.createdAt) || Date.now()
+        createdAt: Number(m.createdAt) || Date.now(),
+        updatedAt: Number(m.updatedAt) || Number(m.createdAt) || Date.now()
       };
       if (m.by === 'a' || m.by === 'b') safe.by = m.by;
+      var voice = normalizeVoice(m.voice);
+      if (voice) safe.voice = voice;
       var inSweet = safeSweet(m.sweet);
       if (inSweet) safe.sweet = inSweet;
-      incomingIds[safe.id] = true;
+      if (entry.sig) nextCache[safe.id] = entry.sig;
       if (index[safe.id] === undefined) {
         index[safe.id] = state.memories.length;
         state.memories.push(safe);
-        changed = true;
+        memChanged = true;
       } else {
         var old = state.memories[index[safe.id]];
-        if ((safe.createdAt || 0) > (old.createdAt || 0)) {
+        var oldTime = Number(old.updatedAt) || Number(old.createdAt) || 0;
+        var safeTime = safe.updatedAt || safe.createdAt || 0;
+        if (safeTime > oldTime) {
           if (!safe.sweet && old.sweet) safe.sweet = old.sweet;
           state.memories[index[safe.id]] = safe;
-          changed = true;
+          memChanged = true;
         } else if (safe.sweet && (!old.sweet ||
             (safe.sweet.updatedAt || safe.sweet.at || 0) > (old.sweet.updatedAt || old.sweet.at || 0))) {
           old.sweet = safe.sweet;
-          changed = true;
+          memChanged = true;
         }
       }
     });
@@ -644,10 +801,53 @@
     });
     if (removed.length) {
       state.memories = state.memories.filter(function (m) { return removed.indexOf(m.id) < 0; });
-      changed = true;
+      memChanged = true;
     }
     state.live.cloudIds = Object.keys(incomingIds);
-    if (mergeChats(chatItems, pullRev || 0)) changed = true;
+    cloudItemCache = nextCache;
+    out.mem = memChanged;
+    out.chat = mergeChats(chatItems, pullRev || 0);
+    out.game = mergeGames(gameItems, pullRev || 0);
+    out.changed = out.mem || out.chat || out.game;
+    return out;
+  }
+
+  // 合并云端游戏答案：按 id 幂等；本地在途/未发出的保留；云端的为准
+  function mergeGames(items, pullRev) {
+    if (!state.game || !Array.isArray(state.game.items)) state.game = freshGame();
+    var arr = state.game.items;
+    var map = {};
+    arr.forEach(function (g) { if (g && g.id) map[g.id] = g; });
+    var seen = {};
+    var changed = false;
+    (items || []).forEach(function (raw) {
+      var g = safeGame(raw);
+      if (!g) return;
+      seen[g.id] = true;
+      var ex = map[g.id];
+      if (ex) {
+        if (ex.choice !== g.choice || ex.by !== g.by || (ex.at || 0) !== g.at || ex.day !== g.day || ex.round !== g.round) {
+          ex.choice = g.choice; ex.by = g.by; ex.at = g.at; ex.day = g.day; ex.round = g.round;
+          changed = true;
+        }
+        if (ex.local || ex.failed) { ex.local = false; ex.failed = false; changed = true; }
+      } else {
+        var ng = { id: g.id, type: 'game', day: g.day, round: g.round, q: g.q, choice: g.choice, by: g.by, at: g.at, ackRev: 0, local: false, failed: false };
+        arr.push(ng);
+        map[g.id] = ng;
+        changed = true;
+      }
+    });
+    var keep = [];
+    arr.forEach(function (g) {
+      if (!g) return;
+      if (seen[g.id]) { keep.push(g); return; }
+      if (g.local || g.failed) { keep.push(g); return; }
+      if ((g.ackRev || 0) > (pullRev || 0)) { keep.push(g); return; }
+      changed = true;
+    });
+    if (keep.length !== arr.length) state.game.items = keep;
+    if (changed) trimGame();
     return changed;
   }
 
@@ -713,31 +913,36 @@
         ? liveRpc('live_items_pull', { p_code: state.live.code, p_token: state.live.token })
         : Promise.resolve(null);
       return p.then(function (itemsRes) {
-        var itemsChanged = false;
+        var flags = { changed: false, mem: false, chat: false, game: false };
         if (itemsRes && itemsRes.ok) {
           var pullRev = typeof itemsRes.items_rev === 'number' ? itemsRes.items_rev : 0;
           state.live.itemsRev = pullRev;
-          itemsChanged = mergeCloudItems(itemsRes.items, pullRev);
+          flags = mergeCloudItems(itemsRes.items, pullRev);
         }
         state.live.lastPullAt = Date.now();
         if (state.petMeta.queue.length || (PET && PET.hasData(state.pet) && !state.petMeta.synced)) {
           petFlush();
         }
         chatFlush();
-        if (moodChanged || itemsChanged || joinedChanged) {
-          saveState();
-          updateTodayPairCard();
-          if (ui.tab === 'chat') {
-            updateChatView();
-          } else if (itemsChanged) {
-            renderAll();
-          } else {
-            updateLiveBadge();
-            if (joinedChanged) { updateTodayPairCard(); renderNav(); }
-          }
+        gameFlush();
+        // 增量缓存：没有真实变化时不写本地存储，也不重绘无关页面
+        if (moodChanged || flags.changed || joinedChanged) saveState();
+        if (document.visibilityState === 'hidden') { pulling = false; return res; }
+        if (ui.gameOpen && flags.game) refreshGameModal();
+        if (ui.tab === 'chat') {
+          if (flags.chat || joinedChanged || moodChanged) updateChatView();
         } else {
-          saveState();
-          updateLiveBadge();
+          var rendered = false;
+          if (ui.tab === 'today') {
+            if (flags.mem || flags.game) { renderAll(); rendered = true; }
+            else if (moodChanged || joinedChanged) { updateTodayPairCard(); renderNav(); rendered = true; }
+          } else if (ui.tab === 'memories') {
+            if (flags.mem) { renderAll(); rendered = true; }
+          } else if (ui.tab === 'mine') {
+            if (flags.mem || flags.chat || joinedChanged) { renderAll(); rendered = true; }
+          }
+          if (!rendered && (flags.chat || joinedChanged)) renderNav();
+          if (joinedChanged) updateLiveBadge();
         }
         pulling = false;
         return res;
@@ -751,9 +956,11 @@
       state.live = freshLive();
       state.live.code = code;
       state.live.token = makeToken();
-      // 进入另一个绑定空间时清掉本机旧对话缓存（同一绑定空间的历史会重新从云端拉回）
+      // 进入另一个绑定空间时清掉本机旧对话/游戏缓存（同一绑定空间的历史会重新从云端拉回）
       state.chat = freshChat();
       state.chatDraft = '';
+      state.game = freshGame();
+      cloudItemCache = {};
       cancelAnalysis();
     } else {
       state.live.token = state.live.token || makeToken();
@@ -771,6 +978,7 @@
         return petAfterJoin();
       }).then(function () {
         chatFlush(true);
+        gameFlush(true);
       }).then(function () {
         saveState();
         renderAll();
@@ -786,6 +994,8 @@
     state.live = freshLive();
     state.chat = freshChat();
     state.chatDraft = '';
+    state.game = freshGame();
+    cloudItemCache = {};
     cancelAnalysis();
     state.petMeta = freshPetMeta();
     state.petMeta.synced = !(PET && PET.hasData(state.pet));
@@ -803,6 +1013,10 @@
         petPull();
       }
     }, POLL_MS);
+  }
+
+  function stopLivePolling() {
+    if (liveTimer) { clearInterval(liveTimer); liveTimer = null; }
   }
 
   /* ---------- 养宠：云端同步（共用绑定对象码的房间，CAS 乐观锁 + 队列重放） ---------- */
@@ -1326,6 +1540,594 @@
       '<div class="hint chat-privacy">对话只属于你们两个人。取消绑定后已发的消息会留在你们的绑定空间里，重新绑定同一个码可以找回。</div>' +
       '</div>';
     return html;
+  }
+
+  /* ---------- 每日默契小游戏：双方各选各的，两个人都选完才揭晓 ---------- */
+  var GAME_QUESTIONS = [
+    { id: 'gq1', q: '周末只有半天，你最想怎么过？', opts: ['窝在家里发呆', '出门随便走走', '约朋友一起热闹'] },
+    { id: 'gq2', q: '累了的时候，你最想被怎么安慰？', opts: ['抱抱我', '听我吐槽', '让我先安静一会儿'] },
+    { id: 'gq3', q: '今晚更想吃什么？', opts: ['热辣火锅', '清淡家常菜', '路边小店'] },
+    { id: 'gq4', q: '有点别扭时，你更容易怎么缓和？', opts: ['先递个台阶', '写消息说清楚', '当面抱一下'] },
+    { id: 'gq5', q: '更喜欢哪种约会？', opts: ['散步逛展', '在家看电影', '去新地方探店'] },
+    { id: 'gq6', q: '半夜饿了，你的第一反应？', opts: ['自己煮碗面', '点外卖', '忍着去睡觉'] },
+    { id: 'gq7', q: '收到什么小礼物最开心？', opts: ['一封手写信', '实用小东西', '一起去挑的'] },
+    { id: 'gq8', q: '突然多出三天假，你想？', opts: ['宅家充电', '周边短途', '去远一点的地方'] },
+    { id: 'gq9', q: '你更常为什么偷偷开心？', opts: ['被记住的小事', '被认真夸夸', '突然的小惊喜'] },
+    { id: 'gq10', q: '压力大的时候，你希望 TA？', opts: ['听我说完', '帮我分担一点', '陪我干点别的'] },
+    { id: 'gq11', q: '哪种晚安最让你安心？', opts: ['聊两句再睡', '听一句语音', '互道晚安就好'] },
+    { id: 'gq12', q: '想到以后，你最期待？', opts: ['有个舒服的小窝', '一起去很多地方', '还像现在这样好好说话'] }
+  ];
+
+  function gameDayRounds(day) {
+    var s = String(day || '');
+    var seed = 0;
+    for (var i = 0; i < s.length; i += 1) seed = (seed * 31 + s.charCodeAt(i)) % 9973;
+    var n = GAME_QUESTIONS.length;
+    var picks = [seed % n, (seed + 5) % n, (seed + 9) % n];
+    return picks.map(function (idx, i) {
+      var q = GAME_QUESTIONS[idx];
+      return { round: i + 1, id: q.id, q: q.q, opts: q.opts };
+    });
+  }
+
+  function gameToday() {
+    return inputDate(new Date());
+  }
+
+  function gameFind(day, round, by) {
+    if (!state.game || !Array.isArray(state.game.items)) return null;
+    var id = gameId(day, round, by);
+    for (var i = 0; i < state.game.items.length; i += 1) {
+      if (state.game.items[i] && state.game.items[i].id === id) return state.game.items[i];
+    }
+    return null;
+  }
+
+  function gamePartnerSlot() {
+    return state.live.slot === 'b' ? 'a' : 'b';
+  }
+
+  function gameCanPlay() {
+    return !!(cloudReady() && state.live.connected && state.live.code && state.live.token &&
+      (state.live.slot === 'a' || state.live.slot === 'b'));
+  }
+
+  function gameSummary(day) {
+    var rounds = gameDayRounds(day);
+    var mine = state.live.slot === 'b' ? 'b' : 'a';
+    var mate = mine === 'a' ? 'b' : 'a';
+    var answered = 0, revealed = 0, matched = 0, syncing = 0;
+    rounds.forEach(function (r) {
+      var a = gameFind(day, r.round, mine);
+      var b = gameFind(day, r.round, mate);
+      if (a) answered += 1;
+      if (a && b) {
+        revealed += 1;
+        if (a.choice === b.choice) matched += 1;
+      }
+    });
+    (state.game.items || []).forEach(function (g) {
+      if (g && g.day === day && g.by === mine && g.local) syncing += 1;
+    });
+    return { rounds: rounds, answered: answered, revealed: revealed, matched: matched, syncing: syncing, total: rounds.length };
+  }
+
+  function gameOptionText(round, key) {
+    var meta = gameDayRounds(gameToday())[round - 1];
+    var label = 'A';
+    var text = key;
+    if (meta) {
+      var idx = key === 'B' ? 1 : key === 'C' ? 2 : 0;
+      label = ['A', 'B', 'C'][idx];
+      text = meta.opts[idx] || key;
+    }
+    return text;
+  }
+
+  function gameUpload(item) {
+    if (!item || item.sending) return;
+    if (!gameCanPlay()) {
+      item.failed = true;
+      saveState();
+      if (ui.gameOpen) refreshGameModal();
+      return;
+    }
+    item.sending = true;
+    item.local = true;
+    item.failed = false;
+    liveItemWrite('upsert', {
+      id: item.id, type: 'game', day: item.day, round: item.round,
+      q: item.q, choice: item.choice, by: item.by, at: item.at
+    }).then(function (res) {
+      item.sending = false;
+      if (res && res.ok) {
+        item.ackRev = typeof res.items_rev === 'number' ? res.items_rev : (state.live.itemsRev || 0);
+        item.local = false;
+        item.failed = false;
+      } else {
+        item.failed = true;
+      }
+      saveState();
+      if (ui.gameOpen) refreshGameModal();
+      if (item.failed) toast('答案暂时没同步出去，可以点「重试」或稍后再选一次', 3200);
+    });
+  }
+
+  function gameFlush(force) {
+    if (!state.game || !gameCanPlay()) return;
+    state.game.items.forEach(function (g) {
+      if (g && g.local && !g.sending && (force || !g.failed)) gameUpload(g);
+    });
+  }
+
+  function gameChoose(round, choice) {
+    var day = gameToday();
+    var rounds = gameDayRounds(day);
+    var roundNo = Number(round);
+    if (!(roundNo >= 1 && roundNo <= rounds.length)) return;
+    if (!/^[A-C]$/.test(String(choice || ''))) return;
+    if (!state.profile.bindCode) { toast('先在「我的」里设置绑定对象码，才能和 TA 一起玩'); return; }
+    if (!gameCanPlay()) {
+      toast(cloudReady() ? '正在连接云端，稍等一下再选' : '离线模式暂时不能同步答案；用 WorkBuddy 线上链接打开即可和 TA 一起玩', 3400);
+      return;
+    }
+    var mine = state.live.slot === 'b' ? 'b' : 'a';
+    var mate = mine === 'a' ? 'b' : 'a';
+    var id = gameId(day, roundNo, mine);
+    var own = gameFind(day, roundNo, mine);
+    var other = gameFind(day, roundNo, mate);
+    if (own && other) { toast('这题今天已经揭晓啦，明天再来～'); return; }
+    var now = Date.now();
+    if (own) {
+      own.choice = String(choice);
+      own.at = now;
+      own.local = true;
+      own.failed = false;
+    } else {
+      own = {
+        id: id, type: 'game', day: day, round: roundNo,
+        q: rounds[roundNo - 1].id, choice: String(choice), by: mine, at: now,
+        ackRev: 0, local: true, failed: false
+      };
+      state.game.items.push(own);
+    }
+    trimGame();
+    saveState();
+    refreshGameModal();
+    renderAll();
+    gameUpload(own);
+  }
+
+  function gameEntryCard() {
+    var day = gameToday();
+    var sum = gameSummary(day);
+    var bound = !!(state.profile.bindCode && (state.profile.paired || state.profile.bound));
+    var status;
+    if (!bound) status = '绑定对象后，每天 3 道默契小题';
+    else if (sum.revealed >= sum.total) status = '今天默契 ' + sum.matched + '/' + sum.total + ' · 明天再来';
+    else if (sum.answered) status = '已选 ' + sum.answered + '/' + sum.total + (state.live.partnerJoined ? ' · 等 TA 选完揭晓' : ' · 等 TA 加入');
+    else status = '各选各的，两个人都选完才揭晓';
+    var note = sum.revealed > 0
+      ? '<span class="game-entry-score">' + ICONS.heart + sum.matched + '/' + sum.total + '</span>' : '';
+    return '<div class="card game-entry" id="gameEntry">' +
+      '<span class="game-entry-ic">' + ICONS.game + '</span>' +
+      '<span class="grow"><span class="game-entry-title">今日默契小游戏</span>' +
+      '<span class="hint game-entry-sub">' + status + '</span></span>' + note +
+      '<button type="button" class="btn btn-secondary btn-sm game-entry-btn" data-action="game-open">' + (sum.answered && sum.revealed < sum.total ? '继续' : '玩一局') + '</button>' +
+      '</div>';
+  }
+
+  function gameModalHtml() {
+    var day = gameToday();
+    var rounds = gameDayRounds(day);
+    var bound = !!(state.profile.bindCode && (state.profile.paired || state.profile.bound));
+    var canPlay = gameCanPlay();
+    var mine = state.live.slot === 'b' ? 'b' : 'a';
+    var mate = mine === 'a' ? 'b' : 'a';
+    var sum = gameSummary(day);
+    var html = '<div class="modal game-modal" role="dialog" aria-modal="true" aria-labelledby="gameTitle">' +
+      '<div class="game-head"><span class="tag-pill">' + ICONS.game + ' 每日默契</span>' +
+      '<span class="hint game-progress">已揭晓 ' + sum.revealed + '/' + sum.total + ' · 默契 ' + sum.matched + '</span></div>' +
+      '<h2 class="modal-title" id="gameTitle">今天，你们有多默契？</h2>' +
+      '<div class="hint game-intro">每一题各选各的，看不到对方的选择；两个人都选完才一起揭晓。选完就不能改啦。</div>';
+    if (!bound) {
+      return html +
+        '<div class="game-empty"><div class="game-empty-ic">' + ICONS.heart + '</div>' +
+        '<div class="empty-title">绑定对象后就能一起玩</div>' +
+        '<div class="empty-desc">两个人用同一个 6 位绑定对象码，就能每天一起答 3 道默契小题。</div></div>' +
+        '<button type="button" class="btn btn-primary" data-action="bind-open">设置绑定对象码</button>' +
+        '<button type="button" class="btn btn-secondary" data-action="modal-close">先看看别的</button></div>';
+    }
+    html += '<div class="game-list">';
+    rounds.forEach(function (r) {
+      var own = gameFind(day, r.round, mine);
+      var other = gameFind(day, r.round, mate);
+      var revealed = !!(own && other);
+      var same = revealed && own.choice === other.choice;
+      html += '<div class="game-item' + (revealed ? (same ? ' is-same' : ' is-diff') : '') + '" data-round="' + r.round + '">' +
+        '<div class="game-q"><span class="game-qno">第 ' + r.round + ' 题</span>' + esc(r.q) + '</div>' +
+        '<div class="game-opts">' + ['A', 'B', 'C'].map(function (k, i) {
+          var marks = '';
+          if (revealed) {
+            if (own.choice === k) marks += '<span class="game-mark is-me">我</span>';
+            if (other.choice === k) marks += '<span class="game-mark is-ta">TA</span>';
+          } else if (own && own.choice === k) {
+            marks += '<span class="game-mark is-me">我选的</span>';
+          }
+          var selected = revealed ? (own.choice === k || other.choice === k) : !!(own && own.choice === k);
+          return '<button type="button" class="game-opt' + (selected ? ' is-selected' : '') + (revealed && !same ? ' is-neutral' : '') + '" ' +
+            'data-action="game-pick" data-round="' + r.round + '" data-choice="' + k + '"' +
+            ((revealed || !canPlay) ? ' disabled' : '') + '>' +
+            '<span class="game-opt-key">' + k + '</span><span class="game-opt-text">' + esc(r.opts[i]) + '</span>' + marks + '</button>';
+        }).join('') + '</div>';
+      if (revealed) {
+        if (same) html += '<div class="game-result is-same">' + ICONS.heart + ' 心有灵犀！你们都选了「' + esc(r.opts[own.choice.charCodeAt(0) - 65]) + '」</div>';
+        else html += '<div class="game-result is-diff">各有想法：你选了「' + esc(r.opts[own.choice.charCodeAt(0) - 65]) + '」，TA 选了「' + esc(r.opts[other.choice.charCodeAt(0) - 65]) + '」</div>';
+      } else if (own && own.local && own.failed) {
+        html += '<div class="game-sync is-failed">答案还没同步出去，点一下再试 <button type="button" class="btn btn-secondary btn-sm" data-action="game-retry" data-id="' + esc(own.id) + '">重试</button></div>';
+      } else if (own && own.local) {
+        html += '<div class="game-sync">正在把答案告诉云端…</div>';
+      } else if (own) {
+        html += '<div class="game-sync is-wait">已经选好啦，等 TA 选完就揭晓；TA 选完前你还可以改。</div>';
+      } else if (other) {
+        html += '<div class="game-sync is-wait">TA 已经选好了，就等你来选。</div>';
+      } else {
+        html += '<div class="game-sync is-idle">选一个你的答案吧。</div>';
+      }
+      html += '</div>';
+    });
+    html += '</div>';
+    if (!canPlay) {
+      html += '<div class="game-offline">' + (cloudReady() ? '正在连接云端，连上后就能提交答案；也可以先看看题目。' : '离线模式只能看看题目；用 WorkBuddy 线上链接打开才能和 TA 一起玩。') + '</div>';
+    }
+    html += '<button type="button" class="btn btn-primary" data-action="game-close">' + (sum.revealed >= sum.total ? '收下今天的默契' : '先收起来，等会儿再来') + '</button>' +
+      '<div class="modal-footnote">每天 0 点更新 3 道题；答案只在你们两个人的绑定空间里同步。</div></div>';
+    return html;
+  }
+
+  function renderGameModal() {
+    openModal(gameModalHtml());
+  }
+
+  function refreshGameModal() {
+    if (!ui.gameOpen || !ui.modal) return;
+    var prev = document.querySelector('.game-modal');
+    var scroll = prev ? prev.scrollTop : 0;
+    var mask = document.querySelector('.modal-mask');
+    var pageScroll = mask ? mask.scrollTop : 0;
+    renderGameModal();
+    var cur = document.querySelector('.game-modal');
+    if (cur) cur.scrollTop = scroll;
+    var m2 = document.querySelector('.modal-mask');
+    if (m2) m2.scrollTop = pageScroll;
+  }
+
+  function openGameModal() {
+    ui.gameOpen = true;
+    renderGameModal();
+  }
+
+  /* ---------- 关系成长：专家主题与相处小课 ---------- */
+  function growthReadCount() {
+    return Object.keys((state.growth && state.growth.read) || {}).length;
+  }
+
+  function renderGrowthEntryCard() {
+    if (!GROWTH) return '';
+    var lesson = GROWTH.todayLesson(inputDate(new Date()));
+    if (!lesson) return '';
+    var theme = GROWTH.themeById(lesson.theme);
+    var total = GROWTH.LESSONS.length;
+    var read = growthReadCount();
+    return '<div class="card growth-entry" id="growthEntry">' +
+      '<span class="growth-entry-ic">' + ICONS[theme.ic] + '</span>' +
+      '<span class="grow"><span class="growth-entry-kicker">今日关系小课 · ' + lesson.mins + ' 分钟 · ' + esc(theme.expert) + ' ' + esc(theme.role) + '</span>' +
+      '<span class="growth-entry-title">' + esc(lesson.title) + '</span>' +
+      '<span class="hint growth-entry-sub">已读 ' + read + '/' + total + ' 课 · 关系成长里还有更多主题</span></span>' +
+      '<button type="button" class="btn btn-secondary btn-sm" data-action="growth-open">去看看</button>' +
+      '</div>';
+  }
+
+  function growthModalHtml() {
+    if (!GROWTH) return '<div class="modal growth-modal"><div class="hint">课程内容还没加载好，请刷新页面再试。</div></div>';
+    var g = ui.growth || { view: 'hub', lessonId: '' };
+    if (g.view === 'lesson') {
+      var lesson = GROWTH.byId(g.lessonId);
+      if (lesson) return lessonModalHtml(lesson);
+    }
+    var read = state.growth.read || {}, saved = state.growth.saved || {}, tried = state.growth.tried || {};
+    var total = GROWTH.LESSONS.length;
+    var done = growthReadCount();
+    var pct = total ? Math.round(done / total * 100) : 0;
+    var html = '<div class="modal growth-modal" role="dialog" aria-modal="true" aria-labelledby="growthTitle">' +
+      '<span class="tag-pill" style="align-self:flex-start">' + ICONS.book + ' 关系成长</span>' +
+      '<h2 class="modal-title" id="growthTitle">专家主题小课</h2>' +
+      '<div class="hint growth-intro">关于沟通、情绪、信任和日常经营的小提醒，每课 3–4 分钟。内容仅作日常相处参考，不替代专业心理咨询。</div>' +
+      '<div class="growth-progress"><div class="row-between"><span class="hint">学习进度</span><span class="hint"><b>' + done + '</b> / ' + total + ' 课</span></div>' +
+      '<div class="growth-bar"><i style="width:' + pct + '%"></i></div></div>' +
+      '<div class="growth-themes">';
+    GROWTH.THEMES.forEach(function (t) {
+      var lessons = GROWTH.byTheme(t.id);
+      html += '<div class="growth-theme">' +
+        '<div class="growth-theme-head"><span class="growth-theme-ic">' + ICONS[t.ic] + '</span>' +
+        '<div class="grow"><div class="growth-theme-name">' + esc(t.name) + '</div>' +
+        '<div class="hint">' + esc(t.sub) + ' · ' + esc(t.expert) + ' ' + esc(t.role) + '</div></div></div>' +
+        '<div class="growth-lessons">';
+      lessons.forEach(function (l) {
+        html += '<button type="button" class="growth-lesson" data-action="lesson-open" data-id="' + esc(l.id) + '">' +
+          '<span class="growth-lesson-state' + (read[l.id] ? ' is-read' : '') + '">' + (read[l.id] ? ICONS.check : '') + '</span>' +
+          '<span class="grow"><span class="growth-lesson-title">' + esc(l.title) + '</span>' +
+          '<span class="hint">' + l.mins + ' 分钟' + (saved[l.id] ? ' · 已收藏' : '') + (tried[l.id] ? ' · 已实践' : '') + '</span></span>' +
+          '<span class="chevron">' + ICONS.chevron + '</span></button>';
+      });
+      html += '</div></div>';
+    });
+    html += '</div><button type="button" class="btn btn-secondary" data-action="modal-close">关闭</button></div>';
+    return html;
+  }
+
+  function lessonModalHtml(lesson) {
+    var theme = GROWTH.themeById(lesson.theme);
+    var read = !!(state.growth.read && state.growth.read[lesson.id]);
+    var saved = !!(state.growth.saved && state.growth.saved[lesson.id]);
+    var tried = !!(state.growth.tried && state.growth.tried[lesson.id]);
+    var steps = (lesson.steps || []).map(function (s, i) {
+      return '<li><span class="lesson-step-no">' + (i + 1) + '</span><span class="grow"><b>' + esc(s.t) + '</b><span>' + esc(s.d) + '</span></span></li>';
+    }).join('');
+    return '<div class="modal growth-modal lesson-modal" role="dialog" aria-modal="true" aria-labelledby="lessonTitle">' +
+      '<button type="button" class="lesson-back" data-action="lesson-back">' + ICONS.back + ' 全部主题</button>' +
+      '<div class="lesson-tags"><span class="tag-pill">' + esc(theme.name) + '</span><span class="tag-pill is-soft">' + ICONS[theme.ic] + ' ' + esc(lesson.expert) + ' · ' + esc(lesson.role) + '</span><span class="hint">' + lesson.mins + ' 分钟</span></div>' +
+      '<h2 class="modal-title lesson-title" id="lessonTitle">' + esc(lesson.title) + '</h2>' +
+      '<div class="lesson-lead">' + esc(lesson.lead) + '</div>' +
+      '<div class="lesson-why"><div class="lesson-block-title">为什么值得试试</div><p>' + esc(lesson.why) + '</p></div>' +
+      '<div class="lesson-steps"><div class="lesson-block-title">可以这样做</div><ol>' + steps + '</ol></div>' +
+      '<div class="lesson-try"><div class="lesson-try-title">' + ICONS.spark + ' 今晚一起试试</div><div>' + esc(lesson.tryText) + '</div></div>' +
+      '<div class="lesson-acts">' +
+      '<button type="button" class="btn btn-primary lesson-read-btn' + (read ? ' is-done' : '') + '" data-action="lesson-read" data-id="' + esc(lesson.id) + '">' + ICONS.check + (read ? '已读完' : '标记已读完') + '</button>' +
+      '<button type="button" class="btn btn-secondary lesson-save-btn' + (saved ? ' is-saved' : '') + '" data-action="lesson-save" data-id="' + esc(lesson.id) + '">' + (saved ? '已收藏' : '收藏这一课') + '</button>' +
+      '<button type="button" class="btn btn-secondary lesson-try-btn' + (tried ? ' is-tried' : '') + '" data-action="lesson-try" data-id="' + esc(lesson.id) + '">' + (tried ? '已记下，今晚试试' : '今晚试试') + '</button>' +
+      '</div>' +
+      '<button type="button" class="btn btn-secondary lesson-chat-btn" data-action="lesson-chat" data-id="' + esc(lesson.id) + '">' + ICONS.chat + '把这句话带去「对话」</button>' +
+      '<div class="modal-footnote">把这句话放进对话输入框，发不发、怎么改都由你决定。</div></div>';
+  }
+
+  function refreshGrowthModal() {
+    if (!ui.modal || !ui.growth) return;
+    var prev = document.querySelector('.growth-modal');
+    var scroll = prev ? prev.scrollTop : 0;
+    openModal(growthModalHtml());
+    var cur = document.querySelector('.growth-modal');
+    if (cur) cur.scrollTop = scroll;
+  }
+
+  function openGrowthHub() {
+    if (!GROWTH) { toast('课程内容暂时没加载出来，请刷新页面再试'); return; }
+    ui.growth = { view: 'hub', lessonId: '' };
+    openModal(growthModalHtml());
+  }
+
+  function openLesson(id) {
+    if (!GROWTH || !GROWTH.byId(id)) return;
+    ui.growth = { view: 'lesson', lessonId: id };
+    openModal(growthModalHtml());
+    var cur = document.querySelector('.growth-modal');
+    if (cur) cur.scrollTop = 0;
+  }
+
+  function lessonToggle(kind, id) {
+    if (!GROWTH || !GROWTH.byId(id) || !state.growth) return;
+    var lesson = GROWTH.byId(id);
+    var map = state.growth[kind];
+    if (!map) { map = {}; state.growth[kind] = map; }
+    if (kind === 'read') {
+      if (map[id]) { toast('这一课已经读完啦'); return; }
+      map[id] = Date.now();
+      toast('已读完「' + lesson.title + '」', 2600);
+    } else if (kind === 'saved') {
+      if (map[id]) { delete map[id]; toast('已取消收藏'); }
+      else { map[id] = Date.now(); toast('已收藏这一课'); }
+    } else if (kind === 'tried') {
+      map[id] = Date.now();
+      toast('记下啦，今晚找个舒服的时机一起试试', 2800);
+    }
+    saveState();
+    refreshGrowthModal();
+  }
+
+  function lessonToChat(id) {
+    var lesson = GROWTH && GROWTH.byId(id);
+    if (!lesson) return;
+    var text = String(lesson.talk || '').slice(0, 500);
+    if (!text) return;
+    // 「对话」页只有在已绑定或已连上云端时才显示输入框，否则先引导去绑定
+    if (!(state.live.connected || (state.profile.bindCode && (state.profile.paired || state.profile.bound)))) {
+      toast('先在「我的」里设置绑定对象码，才能把这句话带去「对话」', 3400);
+      return;
+    }
+    var draft = (state.chatDraft || '').trim();
+    if (draft && draft !== text) {
+      toast('「对话」输入框里还有草稿，先发完或清空再带这句过去吧', 3400);
+      return;
+    }
+    state.chatDraft = text;
+    cancelAnalysis();
+    saveState();
+    ui.growth = null;
+    closeModal();
+    ui.tab = 'chat';
+    renderAll();
+    var el = document.getElementById('chatInput');
+    if (el) {
+      autoGrowChatInput(el);
+      try { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } catch (_) {}
+    }
+    toast('已放进「对话」输入框，想好再点发送', 3000);
+  }
+
+  /* ---------- 回忆语音：本地录音/选文件，随回忆同步（≤15 秒） ---------- */
+  var voiceRec = null;
+  var voiceStream = null;
+  var voiceChunks = [];
+  var voiceTick = null;
+  var voiceStarted = 0;
+  var voiceSave = false;
+
+  function voiceSupported() {
+    return !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder);
+  }
+
+  function pickAudioMime() {
+    if (!window.MediaRecorder || typeof MediaRecorder.isTypeSupported !== 'function') return '';
+    var list = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'];
+    for (var i = 0; i < list.length; i += 1) {
+      try { if (MediaRecorder.isTypeSupported(list[i])) return list[i]; } catch (_) {}
+    }
+    return '';
+  }
+
+  function cleanupVoiceStream() {
+    if (voiceStream) {
+      try { voiceStream.getTracks().forEach(function (t) { try { t.stop(); } catch (_) {} }); } catch (_) {}
+    }
+    voiceStream = null;
+    if (voiceTick) { clearInterval(voiceTick); voiceTick = null; }
+    voiceRec = null;
+  }
+
+  function stopVoiceRecord(save) {
+    if (!voiceRec) {
+      ui.voiceRecording = null;
+      cleanupVoiceStream();
+      if (ui.edit) renderEditModal();
+      return;
+    }
+    voiceSave = !!save;
+    try {
+      if (voiceRec.state !== 'inactive') voiceRec.stop();
+      else { cleanupVoiceStream(); ui.voiceRecording = null; if (ui.edit) renderEditModal(); }
+    } catch (err) {
+      cleanupVoiceStream();
+      ui.voiceRecording = null;
+      if (ui.edit) renderEditModal();
+    }
+  }
+
+  function cancelVoiceRecord() {
+    if (voiceRec || voiceStream) stopVoiceRecord(false);
+    else if (ui.voiceRecording) { ui.voiceRecording = null; if (ui.edit) renderEditModal(); }
+  }
+
+  function startVoiceRecord() {
+    if (!ui.edit) return;
+    if (ui.voiceRecording) return;
+    if (!voiceSupported()) {
+      toast('当前浏览器不支持直接录音，可以点「选语音文件」上传一小段录音', 3600);
+      return;
+    }
+    navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
+      if (!ui.edit) {
+        try { stream.getTracks().forEach(function (t) { t.stop(); }); } catch (_) {}
+        return;
+      }
+      voiceStream = stream;
+      voiceChunks = [];
+      var mime = pickAudioMime();
+      var mr;
+      try {
+        mr = new MediaRecorder(stream, mime ? { mimeType: mime, audioBitsPerSecond: 32000 } : { audioBitsPerSecond: 32000 });
+      } catch (err) {
+        try { mr = new MediaRecorder(stream); } catch (err2) {
+          cleanupVoiceStream();
+          toast('录音启动失败，可以试试「选语音文件」');
+          return;
+        }
+      }
+      voiceRec = mr;
+      voiceSave = false;
+      voiceStarted = Date.now();
+      ui.voiceRecording = { startedAt: voiceStarted, seconds: 0 };
+      mr.ondataavailable = function (ev) { if (ev.data && ev.data.size) voiceChunks.push(ev.data); };
+      mr.onerror = function () {
+        cleanupVoiceStream();
+        ui.voiceRecording = null;
+        if (ui.edit) renderEditModal();
+        toast('录音出了点问题，再试一次吧');
+      };
+      mr.onstop = function () {
+        var save = voiceSave;
+        var chunks = voiceChunks.slice();
+        var type = String(mr.mimeType || (chunks[0] && chunks[0].type) || 'audio/webm').split(';')[0];
+        var durMs = Date.now() - voiceStarted;
+        cleanupVoiceStream();
+        ui.voiceRecording = null;
+        if (!save) { if (ui.edit) renderEditModal(); return; }
+        var blob;
+        try { blob = new Blob(chunks, { type: type }); } catch (err) { blob = null; }
+        if (!blob || durMs < 600 || blob.size < 500) {
+          toast('语音太短啦，至少说 1 秒再停', 2600);
+          if (ui.edit) renderEditModal();
+          return;
+        }
+        if (blob.size > 220000) {
+          toast('语音有点长，控制在 15 秒内再试一次', 3200);
+          if (ui.edit) renderEditModal();
+          return;
+        }
+        var reader = new FileReader();
+        reader.onload = function () {
+          if (!ui.edit) return;
+          var voice = normalizeVoice({ data: reader.result, dur: Math.round(durMs / 1000), at: Date.now() });
+          if (!voice) { toast('这段语音没能保存下来，换一段短一点的试试'); renderEditModal(); return; }
+          ui.edit.voice = voice;
+          renderEditModal();
+          toast('语音已录好，保存回忆后就会一起同步', 2800);
+        };
+        reader.onerror = function () {
+          if (ui.edit) renderEditModal();
+          toast('读取录音失败，请再试一次');
+        };
+        reader.readAsDataURL(blob);
+      };
+      mr.start();
+      renderEditModal();
+      voiceTick = setInterval(function () {
+        if (!ui.voiceRecording) return;
+        var sec = (Date.now() - voiceStarted) / 1000;
+        ui.voiceRecording.seconds = sec;
+        var el = document.getElementById('voiceRecTime');
+        if (el) el.textContent = '录音中 ' + Math.min(15, sec).toFixed(1) + 's / 15s';
+        if (sec >= 15) stopVoiceRecord(true);
+      }, 100);
+    }).catch(function (err) {
+      var msg = err && err.name === 'NotAllowedError'
+        ? '需要麦克风权限才能录音；也可以在弹窗里点「选语音文件」'
+        : '没能打开麦克风，可以检查设备或换「选语音文件」';
+      toast(msg, 3600);
+    });
+  }
+
+  function voiceBlockHtml(d) {
+    if (ui.voiceRecording) {
+      var sec = Math.min(15, ui.voiceRecording.seconds || 0);
+      return '<div class="voice-box is-recording">' +
+        '<div class="voice-rec-row"><span class="voice-dot"></span><span id="voiceRecTime" class="voice-rec-time">录音中 ' + sec.toFixed(1) + 's / 15s</span></div>' +
+        '<div class="voice-rec-acts"><button type="button" class="btn btn-primary btn-sm" data-action="voice-stop">' + ICONS.check + ' 停止并保存</button>' +
+        '<button type="button" class="btn btn-secondary btn-sm" data-action="voice-cancel">取消</button></div>' +
+        '<div class="hint">最多 15 秒；保存回忆时才会一起同步给 TA</div></div>';
+    }
+    if (d.voice) {
+      var durTxt = d.voice.dur ? ' · ' + d.voice.dur + ' 秒' : '';
+      return '<div class="voice-box is-ready">' +
+        '<div class="row-between voice-head"><span class="voice-label">' + ICONS.mic + ' 语音' + durTxt + '</span>' +
+        '<button type="button" class="btn btn-link voice-del" data-action="voice-remove">删除</button></div>' +
+        '<audio class="voice-audio" controls preload="metadata" src="' + esc(d.voice.data) + '"></audio>' +
+        '<div class="hint">会随这段回忆一起同步给 TA，只有你们两个人能听</div></div>';
+    }
+    return '<div class="voice-box">' +
+      '<div class="voice-do"><button type="button" class="btn btn-secondary btn-sm" data-action="voice-record">' + ICONS.mic + ' 录一段语音</button>' +
+      '<button type="button" class="btn btn-link" data-action="voice-pick">选语音文件</button></div>' +
+      '<input id="voiceFileInput" type="file" accept="audio/*" hidden />' +
+      '<div class="hint">最多 15 秒；会随回忆一起同步，只有你们两个人能听</div></div>';
   }
 
   function initCloud() {
@@ -2258,7 +3060,7 @@
       '<div class="brand"><span class="brand-mark">' + ICONS.heart + '</span><span>拾光</span></div>' +
       '<div class="side-nav">' + navButtons(true) + '</div>' +
       '<div class="side-foot"><strong>拾光 · 绑定对象共享</strong>' +
-      '<span>今日状态、共同回忆、养宠与悄悄话实时同步；不监听、不读取聊天，「对话」里只在你点「让 AI 看看」时分析你正在写的那句话</span></div>';
+      '<span>今日状态、共同回忆与云相册、养宠、默契小游戏和悄悄话实时同步；不监听、不读取聊天，「对话」里只在你点「让 AI 看看」时分析你正在写的那句话</span></div>';
     document.getElementById('bottomTabs').innerHTML =
       '<div class="tab-pill">' + navButtons(false) + '</div>';
   }
@@ -2960,6 +3762,10 @@
 
       renderDailyCard() +
 
+      gameEntryCard() +
+
+      renderGrowthEntryCard() +
+
       weeklyRecapHtml() +
 
       '<button type="button" class="btn btn-primary" data-action="go-chat">' + ICONS.chat + '有话想说？去「对话」让 AI 看看再发</button>';
@@ -3435,8 +4241,153 @@
       '</div></div>';
   }
 
+  /* ---------- 云相册：汇总全部回忆照片（随回忆一起同步） ---------- */
+  function albumPhotos() {
+    var out = [];
+    state.memories.forEach(function (m) {
+      if (!m || !Array.isArray(m.photos)) return;
+      m.photos.forEach(function (src, i) {
+        if (!src) return;
+        out.push({
+          mid: m.id, index: i, src: src,
+          title: m.title || '一段回忆', date: m.date || '',
+          author: m.author || '', createdAt: m.createdAt || 0
+        });
+      });
+    });
+    out.sort(function (a, b) {
+      var da = String(a.date || ''), db = String(b.date || '');
+      if (da && db && da !== db) return da < db ? 1 : -1;
+      if ((b.createdAt || 0) !== (a.createdAt || 0)) return (b.createdAt || 0) - (a.createdAt || 0);
+      return a.index - b.index;
+    });
+    return out;
+  }
+
+  function albumMonthLabel(dateStr) {
+    var m = /^(\d{4})[.\-](\d{1,2})/.exec(String(dateStr || ''));
+    if (!m) return '还没写日期';
+    return m[1] + '年' + Number(m[2]) + '月';
+  }
+
+  function albumEntryHtml() {
+    var photos = albumPhotos();
+    var count = photos.length;
+    var preview = photos.slice(0, 4).map(function (p) {
+      return '<span class="album-mini"><img src="' + esc(p.src) + '" alt="" /></span>';
+    }).join('');
+    return '<div class="card album-entry" id="albumEntry">' +
+      '<div class="album-entry-head"><span class="album-entry-ic">' + ICONS.photo + '</span>' +
+      '<div class="grow"><div class="export-title">云相册</div>' +
+      '<div class="hint">' + (count ? '共 ' + count + ' 张照片 · 随回忆一起同步，只属于你们' : '还没有照片，存回忆时选上照片就会出现在这里') + '</div></div></div>' +
+      (count
+        ? '<div class="album-entry-row"><div class="album-minis">' + preview + '</div>' +
+          '<button type="button" class="btn btn-secondary btn-sm" data-action="album-open">打开云相册</button></div>'
+        : '<button type="button" class="btn btn-secondary btn-sm" data-action="album-open">看看云相册</button>') +
+      '</div>';
+  }
+
+  function renderAlbumView() {
+    var photos = albumPhotos();
+    var html = '<div class="main-inner album-page">' +
+      '<div class="album-top"><button type="button" class="album-back" data-action="album-back">' + ICONS.back + ' 回忆列表</button>' +
+      '<span class="tag-pill">' + ICONS.photo + ' 云相册</span></div>' +
+      '<div class="page-heading"><h1 class="page-title">云相册</h1>' +
+      '<p class="page-sub">' + (photos.length ? '你们一起存下的 ' + photos.length + ' 张照片，随回忆自动同步' : '把想留住的画面，放在同一个地方') + '</p></div>' +
+      '<div class="notice-card">' + ICONS.lock +
+      '<span>照片存在你们的绑定空间里，只有你们两个人能看到；点开可放大、保存，或回到那段回忆。</span></div>';
+    if (!photos.length) {
+      return html + '<div class="empty-state"><div class="empty-icon">' + ICONS.photo + '</div>' +
+        '<div class="empty-title">相册里还没有照片</div>' +
+        '<div class="empty-desc">新存一段回忆时选几张照片，或给已有回忆补上照片，就会出现在这里</div>' +
+        '<button type="button" class="btn btn-secondary" data-action="upload-photo">去存一段带照片的回忆</button></div></div>';
+    }
+    var groups = [], groupMap = {};
+    photos.forEach(function (p, pos) {
+      p.pos = pos;
+      var label = albumMonthLabel(p.date);
+      if (!groupMap[label]) { groupMap[label] = { label: label, items: [] }; groups.push(groupMap[label]); }
+      groupMap[label].items.push(p);
+    });
+    html += '<div class="album-groups">';
+    groups.forEach(function (g) {
+      html += '<div class="album-group"><div class="album-month"><span>' + esc(g.label) + '</span><span class="hint">' + g.items.length + ' 张</span></div>' +
+        '<div class="album-grid">' + g.items.map(function (p) {
+          return '<button type="button" class="album-cell" data-action="album-photo" data-pos="' + p.pos + '" aria-label="查看照片：' + esc(p.title) + '">' +
+            '<img src="' + esc(p.src) + '" alt="' + esc(p.title) + '" loading="lazy" />' +
+            '<span class="album-cell-cap">' + esc(p.title) + '</span></button>';
+        }).join('') + '</div></div>';
+    });
+    html += '</div><div class="hint album-foot">照片会随回忆一起在你们的设备间同步；删除回忆里的照片，这里也会同步移除。</div></div>';
+    return html;
+  }
+
+  function albumPhotoModalHtml(pos) {
+    var list = albumPhotos();
+    var cur = list[pos];
+    if (!cur) return '';
+    var total = list.length;
+    var ymd = String(cur.date || '').replace(/[^0-9]/g, '') || 'photo';
+    return '<div class="modal album-modal" role="dialog" aria-modal="true" aria-label="查看相册照片">' +
+      '<div class="album-modal-head"><span class="tag-pill">' + ICONS.photo + ' 云相册</span>' +
+      '<span class="hint">' + (pos + 1) + ' / ' + total + '</span></div>' +
+      '<div class="album-big-wrap"><img class="album-big" src="' + esc(cur.src) + '" alt="' + esc(cur.title) + '" /></div>' +
+      '<div class="album-meta"><div class="rel-name truncate">' + esc(cur.title) + '</div>' +
+      '<div class="hint">' + esc(cur.date || '') + (cur.author ? ' · ' + esc(cur.author) : '') + '</div></div>' +
+      '<div class="album-nav">' +
+      '<button type="button" class="btn btn-secondary btn-sm" data-action="album-step" data-dir="-1"' + (pos <= 0 ? ' disabled' : '') + '>' + ICONS.back + ' 上一张</button>' +
+      '<button type="button" class="btn btn-secondary btn-sm" data-action="album-step" data-dir="1"' + (pos >= total - 1 ? ' disabled' : '') + '>下一张</button>' +
+      '</div>' +
+      '<div class="album-acts">' +
+      '<button type="button" class="btn btn-primary btn-sm" data-action="memory-detail" data-id="' + esc(cur.mid) + '">看这段回忆</button>' +
+      '<button type="button" class="btn btn-secondary btn-sm" data-action="album-save" data-ymd="' + esc(ymd) + '">' + ICONS.download + ' 保存这张</button>' +
+      '</div>' +
+      '<button type="button" class="btn btn-secondary" data-action="modal-close">关闭</button>' +
+      '<div class="modal-footnote">照片来自你们共同存入的回忆；保存时只保存在当前设备。</div></div>';
+  }
+
+  function openAlbumPhoto(pos) {
+    var list = albumPhotos();
+    var p = Number(pos);
+    if (!(p >= 0 && p < list.length)) return;
+    ui.albumView = { pos: p };
+    openModal(albumPhotoModalHtml(p));
+  }
+
+  function albumStep(dir) {
+    if (!ui.albumView) return;
+    var list = albumPhotos();
+    var next = ui.albumView.pos + (Number(dir) < 0 ? -1 : 1);
+    if (next < 0 || next >= list.length) return;
+    openAlbumPhoto(next);
+  }
+
+  function saveAlbumPhoto() {
+    var cur = ui.albumView ? albumPhotos()[ui.albumView.pos] : null;
+    if (!cur) return;
+    try {
+      var a = document.createElement('a');
+      a.href = cur.src;
+      a.download = '拾光相册-' + (String(cur.date || '').replace(/[^0-9]/g, '') || '照片') + '-' + (String(cur.title || '照片').slice(0, 12)) + '.jpg';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      toast('已开始保存这张照片', 2600);
+    } catch (err) {
+      toast('这个浏览器不支持直接保存，可以长按或右键图片保存', 3200);
+    }
+  }
+
+  function openAlbumView() {
+    ui.tab = 'memories';
+    ui.memView = 'album';
+    renderAll();
+    try { window.scrollTo(0, 0); } catch (_) {}
+  }
+
   /* ---------- 渲染：回忆库 ---------- */
   function renderMemories() {
+    if (ui.memView === 'album') return renderAlbumView();
     var p = state.profile;
     var days = p.bound ? togetherDays(p.anniversary) : 0;
     var list = state.memories.slice().sort(function (a, b) { return (b.createdAt || 0) - (a.createdAt || 0); });
@@ -3472,6 +4423,7 @@
       '<button type="button" class="upload-box" data-action="upload-chat">' + ICONS.chat + '<span>存一段聊天</span></button>' +
       '<button type="button" class="upload-box" data-action="upload-photo">' + ICONS.photo + '<span>存几张照片</span></button>' +
       '</div>' +
+      albumEntryHtml() +
       exportCardHtml() +
       '<div class="section-title">最近存入</div>';
 
@@ -3489,7 +4441,9 @@
           (cover
             ? '<img class="tile-photo" src="' + esc(cover) + '" alt="' + esc(m.title) + '" />'
             : '<div class="tile-photo text-only">' + esc((m.chatLines && m.chatLines[0]) || '一段聊天摘录') + '</div>') +
-          badge + '</div>' +
+          badge +
+          (m.voice ? '<span class="tile-voice" title="含语音">' + ICONS.mic + '</span>' : '') +
+          '</div>' +
           '<div class="tile-title truncate">' + esc(m.title) + '</div>' +
           '<div class="tile-date">' + esc(m.date || '') + (m.author ? ' · ' + esc(m.author) : '') + '</div></div>';
       }).join('') + '</div>';
@@ -3679,13 +4633,16 @@
       '<div class="card menu-card">' +
       '<button type="button" class="menu-item" data-action="go-chat"><span>我们的悄悄话' + (chatUnreadCount() ? ' <span class="tag-pill" style="margin-left:6px">' + chatUnreadCount() + ' 条新消息</span>' : '') + '</span><span class="chevron">' + ICONS.chevron + '</span></button>' +
       '<button type="button" class="menu-item" data-action="go-pet"><span>我们的宠物' + (state.pet.species ? ' · ' + esc(state.pet.name || '') : '') + '</span><span class="chevron">' + ICONS.chevron + '</span></button>' +
+      '<button type="button" class="menu-item" data-action="album-open"><span>云相册' + (albumPhotos().length ? ' · ' + albumPhotos().length + ' 张照片' : '') + '</span><span class="chevron">' + ICONS.chevron + '</span></button>' +
+      '<button type="button" class="menu-item" data-action="game-open"><span>每日默契小游戏' + (function () { var s = gameSummary(gameToday()); return s.revealed ? ' · 今日默契 ' + s.matched + '/' + s.total : ''; })() + '</span><span class="chevron">' + ICONS.chevron + '</span></button>' +
+      '<button type="button" class="menu-item" data-action="growth-open"><span>关系成长 · 专家主题' + (growthReadCount() ? ' · 已读 ' + growthReadCount() + '/' + (GROWTH ? GROWTH.LESSONS.length : 8) : '') + '</span><span class="chevron">' + ICONS.chevron + '</span></button>' +
       '<button type="button" class="menu-item" data-action="go-export"><span>纪念长图与纪念小册</span><span class="chevron">' + ICONS.chevron + '</span></button>' +
       '<button type="button" class="menu-item" data-action="bind-open"><span>绑定对象码设置</span><span class="chevron">' + ICONS.chevron + '</span></button>' +
       (state.profile.paired || state.profile.bound
         ? '<button type="button" class="menu-item danger" data-action="bind-unbind"><span>取消绑定</span><span class="chevron">' + ICONS.chevron + '</span></button>'
         : '') +
       '<button type="button" class="menu-item" data-action="live-sync-now"><span>立即同步最新状态</span><span class="chevron">' + ICONS.chevron + '</span></button>' +
-      '<button type="button" class="menu-item" data-action="data-clear"><span>清空所有回忆与对话</span><span class="chevron">' + ICONS.chevron + '</span></button>' +
+      '<button type="button" class="menu-item" data-action="data-clear"><span>清空所有回忆、对话与游戏</span><span class="chevron">' + ICONS.chevron + '</span></button>' +
       '<button type="button" class="menu-item danger" data-action="data-reset"><span>恢复演示数据</span><span class="chevron">' + ICONS.chevron + '</span></button>' +
       '</div>' +
       '<div class="card card-flat stack"><div class="rel-name">怎么和对方同步？</div>' +
@@ -3697,14 +4654,16 @@
       '<div class="sub-text">· 「对话」里只有你主动点「让 AI 看看」时，才会分析输入框里正在写的这句话</div>' +
       '<div class="sub-text">· AI 给的温和说法不会自动发出，点「用这个说法」并发送后才算数，也可以照原样发</div>' +
       '<div class="sub-text">· 悄悄话只有加入同一绑定对象码的你们两个人能看到</div>' +
-      '<div class="sub-text">· 周日回顾里的 AI 周报只发送本周统计和回忆标题，不会发送聊天原文和照片</div>' +
+      '<div class="sub-text">· 云相册与语音回忆存在你们的绑定空间里，只属于你们两个人；语音只在你主动录音或选择音频时才会保存</div>' +
+      '<div class="sub-text">· 默契小游戏只看双方选项是否相同，不分析聊天内容；关系成长课程为固定本地内容，不联网也不调用 AI</div>' +
+      '<div class="sub-text">· 周日回顾里的 AI 周报只发送本周统计和回忆标题，不会发送聊天原文、照片和语音</div>' +
       '<div class="sub-text">· 纪念长图与纪念小册都在本机生成，不会上传到别处</div>' +
       '<div class="sub-text">· 双方共同维护同一份回忆，删除也会同步</div>' +
       '<div class="sub-text">· 取消绑定只解除对象关系，已存入的回忆与悄悄话会保留</div>' +
       '<div class="sub-text">· 绑定对象码请只发给信任的人</div></div>' +
       '<div class="card" style="border:1px solid var(--line);box-shadow:none">' +
       '<div class="rel-name" style="margin-bottom:6px">关于此网页版</div>' +
-      '<div class="hint" style="line-height:1.8">当前为云端实时同步版：两人使用同一绑定对象码后，今日状态、共同回忆、养宠进度与悄悄话自动同步；「今天」页有每日甜蜜任务（每日一问、本周记录 3 天回忆、陪伴任务），完成后积分直接入账；回忆由 AI 评估甜蜜指数与品质（具体度 / 独特性 / 情感浓度），越用心的回忆积分与珍藏值越高，随手记、重复内容只发象征分且不加珍藏值，同一人 24 小时内多记会递减；对方点「我也记得」可升为共同珍藏并补发积分与珍藏值；甜蜜积分可在小店换零食和玩具，珍藏值只涨不花、用来解锁服装与房间摆设；「对话」里发悄悄话前可以让 AI 先看看语气（优先使用云端大模型，异常时自动回退本地关键词规则），可点「用这个说法」换成更温和的一句再发送，也可以照原样发出；周日回顾里可以点「生成周报」，让 AI 只根据本周统计和回忆标题写一份关系小报（不会发送聊天原文和照片，AI 未连接或异常时先按本周记录本地整理）；回忆页可以把回忆做成纪念长图和可打印的纪念小册（都在本机生成）；未接入账号登录与消息推送。</div></div>' +
+      '<div class="hint" style="line-height:1.8">当前为云端实时同步版：两人使用同一绑定对象码后，今日状态、共同回忆（含照片与语音）、云相册、养宠进度、每日默契小游戏与悄悄话自动同步；「今天」页有每日甜蜜任务（每日一问、本周记录 3 天回忆、陪伴任务），完成后积分直接入账；回忆由 AI 评估甜蜜指数与品质（具体度 / 独特性 / 情感浓度），越用心的回忆积分与珍藏值越高，随手记、重复内容只发象征分且不加珍藏值，同一人 24 小时内多记会递减；对方点「我也记得」可升为共同珍藏并补发积分与珍藏值；甜蜜积分可在小店换零食和玩具，珍藏值只涨不花、用来解锁服装与房间摆设；「对话」里发悄悄话前可以让 AI 先看看语气（优先使用云端大模型，异常时自动回退本地关键词规则），可点「用这个说法」换成更温和的一句再发送，也可以照原样发出；周日回顾里可以点「生成周报」，让 AI 只根据本周统计和回忆标题写一份关系小报（不会发送聊天原文、照片与语音，AI 未连接或异常时先按本周记录本地整理）；回忆页可以把回忆做成纪念长图和可打印的纪念小册（都在本机生成）；「关系成长」提供专家主题小课（纯本地内容）；同步轮询采用增量指纹缓存，未变化的回忆不会重复解析，后台时暂停轮询；未接入账号登录与消息推送。</div></div>' +
       '</div>';
   }
 
@@ -3731,6 +4690,11 @@
   }
 
   function closeModal() {
+    var wasGame = !!ui.gameOpen;
+    if (ui.voiceRecording || voiceRec) {
+      ui.voiceRecording = null;
+      cleanupVoiceStream();
+    }
     document.getElementById('modalRoot').innerHTML = '';
     ui.modal = null;
     ui.edit = null;
@@ -3738,8 +4702,14 @@
     ui.sweet = null;
     ui.renameDraft = null;
     ui.quiz = null;
+    ui.albumView = null;
+    ui.gameOpen = false;
+    ui.growth = null;
     posterCanvas = null;
     posterDataUrl = '';
+    if (wasGame && ui.tab === 'today') {
+      try { renderAll(); } catch (_) {}
+    }
   }
 
   function openMemoryRemind(memory) {
@@ -3767,18 +4737,24 @@
 
   function openEditModal(id, type) {
     var existing = id ? state.memories.find(function (m) { return m.id === id; }) : null;
+    if (ui.voiceRecording || voiceRec) cancelVoiceRecord();
     ui.edit = existing ? {
       id: existing.id,
       title: existing.title,
       date: existing.date,
       chatText: (existing.chatLines || []).join('\n'),
-      photos: (existing.photos || []).slice()
+      photos: (existing.photos || []).slice(),
+      voice: existing.voice && existing.voice.data ? {
+        data: existing.voice.data, mime: existing.voice.mime || '',
+        dur: existing.voice.dur || 0, at: existing.voice.at || 0
+      } : null
     } : {
       id: '',
       title: '',
       date: formatDate(new Date()),
       chatText: '',
-      photos: []
+      photos: [],
+      voice: null
     };
     if (!existing && type === 'photo') ui.edit.focusPhoto = true;
     renderEditModal();
@@ -3860,10 +4836,11 @@
       '<div><label class="field-label" for="fChat">聊天摘录（每行一句，仅手动输入）</label>' +
       '<textarea id="fChat" class="field-textarea" data-edit-field="chatText" maxlength="1000" placeholder="把想留住的那几句话抄在这里…">' + esc(d.chatText) + '</textarea>' +
       '<div class="hint">不会自动读取微信聊天记录</div></div>' +
-      '<div><span class="field-label">照片（最多 9 张，自动压缩后存本机）</span>' +
+      '<div><span class="field-label">照片（最多 9 张，自动压缩后随回忆同步）</span>' +
       '<div class="photo-picker-grid">' + picker +
       (d.photos.length < 9 ? '<button type="button" class="picker-add" data-action="picker-add" aria-label="添加照片">+</button>' : '') +
       '</div><input id="photoInput" type="file" accept="image/*" multiple hidden /></div>' +
+      '<div><span class="field-label">语音（可选，最多 15 秒）</span>' + voiceBlockHtml(d) + '</div>' +
       '<button type="button" class="btn btn-primary" data-action="save-edit">保存这段回忆</button>' +
       (d.id ? '<button type="button" class="btn btn-secondary btn-danger" data-action="delete-edit">删除这段回忆</button>' : '') +
       '<button type="button" class="btn btn-secondary" data-action="modal-close">取消</button>' +
@@ -4045,12 +5022,13 @@
   function saveEdit(force) {
     var d = ui.edit;
     if (!d) return;
+    if (ui.voiceRecording || voiceRec) { toast('先把语音录完（点「停止并保存」）或取消录音，再保存回忆'); return; }
     var lines = d.chatText.split('\n').map(function (s) { return s.trim(); }).filter(Boolean);
-    if (!lines.length && !d.photos.length) { toast('写点什么或选一张照片吧'); return; }
+    if (!lines.length && !d.photos.length && !d.voice) { toast('写点什么、选张照片或录段语音吧'); return; }
     var prevMem = d.id ? state.memories.find(function (m) { return m.id === d.id; }) : null;
     var item = {
       id: d.id || uid(),
-      title: d.title.trim() || (lines[0] ? lines[0].slice(0, 18) : '一段共同回忆'),
+      title: d.title.trim() || (lines[0] ? lines[0].slice(0, 18) : (d.voice ? '一段语音回忆' : '一段共同回忆')),
       date: d.date.trim() || formatDate(new Date()),
       chatLines: lines,
       photos: d.photos.slice(),
@@ -4058,8 +5036,11 @@
         ? (prevMem.author || state.profile.name || '我')
         : (state.profile.name || '我'),
       by: prevMem ? (prevMem.by || '') : mySlot(),
-      createdAt: prevMem ? (prevMem.createdAt || Date.now()) : Date.now()
+      createdAt: prevMem ? (prevMem.createdAt || Date.now()) : Date.now(),
+      updatedAt: Date.now()
     };
+    var voice = normalizeVoice(d.voice);
+    if (voice) item.voice = voice;
     if (prevMem && prevMem.sweet) item.sweet = prevMem.sweet;
     if (!d.id && PET && !force) {
       // 记录前先做本地判重：和已有回忆太像时先劝一句，别为了积分凑数
@@ -4278,10 +5259,54 @@
     }
 
     switch (action) {
-      case 'nav':
-        ui.tab = target.getAttribute('data-tab');
+      case 'nav': {
+        var nextTab = target.getAttribute('data-tab');
+        if (nextTab !== 'memories' || ui.tab !== 'memories') ui.memView = 'list';
+        ui.tab = nextTab;
         renderAll();
         break;
+      }
+      case 'album-open': openAlbumView(); break;
+      case 'album-back': ui.memView = 'list'; renderAll(); break;
+      case 'album-photo': openAlbumPhoto(Number(target.getAttribute('data-pos'))); break;
+      case 'album-step': albumStep(target.getAttribute('data-dir')); break;
+      case 'album-save': saveAlbumPhoto(); break;
+      case 'game-open': openGameModal(); break;
+      case 'game-pick': gameChoose(target.getAttribute('data-round'), target.getAttribute('data-choice')); break;
+      case 'game-close': closeModal(); break;
+      case 'game-retry': {
+        var gid = target.getAttribute('data-id');
+        var gItem = (state.game && state.game.items || []).find(function (g) { return g && g.id === gid; });
+        if (!gItem) break;
+        if (gameCanPlay()) gameUpload(gItem);
+        else { toast(cloudReady() ? '正在连接云端，稍等一下再试' : '离线模式暂时发不出去，稍后再试'); refreshGameModal(); }
+        break;
+      }
+      case 'growth-open': openGrowthHub(); break;
+      case 'lesson-open': openLesson(target.getAttribute('data-id')); break;
+      case 'lesson-back':
+        if (ui.growth) ui.growth = { view: 'hub', lessonId: '' };
+        openModal(growthModalHtml());
+        break;
+      case 'lesson-read': lessonToggle('read', target.getAttribute('data-id')); break;
+      case 'lesson-save': lessonToggle('saved', target.getAttribute('data-id')); break;
+      case 'lesson-try': lessonToggle('tried', target.getAttribute('data-id')); break;
+      case 'lesson-chat': lessonToChat(target.getAttribute('data-id')); break;
+      case 'voice-record': startVoiceRecord(); break;
+      case 'voice-stop': stopVoiceRecord(true); break;
+      case 'voice-cancel': cancelVoiceRecord(); break;
+      case 'voice-remove':
+        if (ui.edit) {
+          ui.edit.voice = null;
+          renderEditModal();
+          toast('已移除语音，保存这段回忆后生效');
+        }
+        break;
+      case 'voice-pick': {
+        var vf = document.getElementById('voiceFileInput');
+        if (vf) vf.click();
+        break;
+      }
       case 'mood':
         state.mood = Number(target.getAttribute('data-level'));
         var moodToday = currentToday();
@@ -4322,7 +5347,12 @@
         }
         break;
       }
-      case 'bind-open': openBindModal(); break;
+      case 'bind-open':
+        ui.gameOpen = false;
+        ui.growth = null;
+        ui.albumView = null;
+        openBindModal();
+        break;
       case 'upload-chat': openEditModal('', 'chat'); break;
       case 'upload-photo': openEditModal('', 'photo'); break;
       case 'go-pet':
@@ -4405,6 +5435,7 @@
       case 'memory-detail': {
         var id = target.getAttribute('data-id');
         var m = state.memories.find(function (x) { return x.id === id; });
+        ui.albumView = null;
         if (m) openEditModal(m.id);
         break;
       }
@@ -4530,16 +5561,21 @@
         }
         break;
       case 'data-clear':
-        if (window.confirm('将清空双方所有已存入的回忆与对话，不可恢复。确定吗？')) {
+        if (window.confirm('将清空双方所有已存入的回忆、对话与游戏记录，不可恢复。确定吗？')) {
           state.memories = [];
           state.live.cloudIds = [];
           state.chat = freshChat();
           state.chatDraft = '';
+          state.game = freshGame();
+          cloudItemCache = {};
           state.weeklyReport = null;
+          ui.memView = 'list';
+          ui.albumView = null;
+          ui.gameOpen = false;
           cancelAnalysis();
           saveState();
           renderAll();
-          toast('已清空回忆与对话，正在同步');
+          toast('已清空回忆、对话与游戏，正在同步');
           liveItemWrite('clear');
         }
         break;
@@ -4548,6 +5584,8 @@
           var prevLive = state.live;
           state = defaultState();
           state.live = prevLive;
+          cloudItemCache = {};
+          ui.memView = 'list';
           saveState();
           closeModal();
           renderAll();
@@ -4563,6 +5601,11 @@
 
   document.addEventListener('keydown', function (e) {
     if (e.key === 'Escape' && ui.modal) closeModal();
+    if (ui.albumView && ui.modal && document.querySelector('.album-modal') && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+      e.preventDefault();
+      albumStep(e.key === 'ArrowLeft' ? -1 : 1);
+      return;
+    }
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.target && e.target.getAttribute) {
       if (e.target.getAttribute('data-action') === 'chat-input') { e.preventDefault(); doChatSend(); return; }
     }
@@ -4608,6 +5651,25 @@
         .catch(function (err) { toast(err.message || '照片处理失败'); });
       e.target.value = '';
     }
+    if (e.target.id === 'voiceFileInput' && ui.edit && e.target.files && e.target.files.length) {
+      var vf = e.target.files[0];
+      e.target.value = '';
+      if (!vf) return;
+      if (vf.size > 220000) { toast('语音文件太大了，选 220KB 以内的小片段吧', 3200); return; }
+      if (vf.type && vf.type.indexOf('audio/') !== 0) { toast('请选择音频文件'); return; }
+      var curVoiceEdit = ui.edit;
+      var vr = new FileReader();
+      vr.onload = function () {
+        if (ui.edit !== curVoiceEdit) return;
+        var voice = normalizeVoice({ data: vr.result, dur: 0, at: Date.now() });
+        if (!voice) { toast('这个音频文件读不出来，换一段短一点的试试'); return; }
+        curVoiceEdit.voice = voice;
+        renderEditModal();
+        toast('语音已选好，保存回忆后就会一起同步', 2800);
+      };
+      vr.onerror = function () { toast('读取音频文件失败，请再试一次'); };
+      vr.readAsDataURL(vf);
+    }
     if (e.target.hasAttribute('data-bind-field') && ui.bindDraft) {
       ui.bindDraft[e.target.getAttribute('data-bind-field')] = e.target.value;
     }
@@ -4618,7 +5680,13 @@
   });
 
   document.addEventListener('visibilitychange', function () {
-    if (document.visibilityState === 'visible' && cloud) { livePull(); petPull(); }
+    if (document.visibilityState === 'visible') {
+      // 回到前台时再启动 4 秒轮询并立刻拉一次；后台时停止定时器
+      startLivePolling();
+      if (cloud) { livePull(); petPull(); }
+    } else {
+      stopLivePolling();
+    }
   });
   window.addEventListener('focus', function () { if (cloud) { livePull(); petPull(); } });
 
