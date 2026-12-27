@@ -1395,7 +1395,10 @@
     // 兜底：刚打完就按发送（自动识别还没出结果）时，先用本地关键词规则快速过一遍；
     // 偏冲就立刻拦住并弹出回忆，让用户先看到回忆再决定
     var aNow = state.lastAnalysis;
-    var analyzed = !!(aNow && aNow.source === 'chat' && (aNow.sourceText || '').trim() === text &&
+    // 已经用「用这个说法」把偏冲的话换成 AI 给的温和版本：不必再跑一遍本地检查，直接按温和版本发出
+    var wasGentle = !!(aNow && aNow.source === 'chat' && aNow.suggestion && aNow.level && aNow.level !== 'low' &&
+      !aNow.streaming && !aNow.rephrasing && (aNow.suggestion || '').trim() === text);
+    var analyzed = wasGentle || !!(aNow && aNow.source === 'chat' && (aNow.sourceText || '').trim() === text &&
       ((aNow.level && !aNow.streaming && !aNow.rephrasing) || aNow.ack));
     if (!analyzed) {
       var quick = toneLocalCheck(text);
@@ -1415,7 +1418,7 @@
       return;
     }
     var a = state.lastAnalysis;
-    var gentle = !!(a && a.source === 'chat' && a.suggestion && a.level !== 'low' && text === a.suggestion);
+    var gentle = !!(a && a.source === 'chat' && a.suggestion && a.level && a.level !== 'low' && text === a.suggestion.trim());
     var res = chatSend(text, gentle ? 'calm' : 'text');
     if (!res.ok) { toast('暂时发不出去，稍后再试'); return; }
     state.chatDraft = '';
