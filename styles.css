@@ -1021,6 +1021,84 @@ svg { display: block; }
 .chat-privacy { text-align: center; line-height: 1.65; margin-top: 2px; }
 .btn .icon-inline, .btn .icon-sm { flex-shrink: 0; }
 
+/* ---------- 今天页：纪念日头图 & 周日回顾 ---------- */
+.anniv-card {
+  position: relative; overflow: hidden; cursor: pointer;
+  background: linear-gradient(135deg, #FFF9F2 0%, #F7EADB 55%, #F0DFC9 100%);
+  border: 1px solid rgba(176, 137, 104, 0.16);
+  padding: 18px 18px 14px;
+}
+.anniv-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.anniv-kicker { font-size: 11.5px; color: var(--brand-deep); letter-spacing: 0.02em; line-height: 1.5; }
+.anniv-daynum {
+  display: flex; align-items: baseline; gap: 3px; font-size: 40px; font-weight: 700;
+  color: var(--brand); line-height: 1.15; letter-spacing: -1px; font-variant-numeric: tabular-nums;
+}
+.anniv-daynum span { font-size: 13px; font-weight: 600; color: var(--brand-deep); margin-left: 2px; letter-spacing: 0; }
+.anniv-badge {
+  display: inline-flex; align-items: center; gap: 3px; flex-shrink: 0;
+  font-size: 10.5px; font-weight: 700; color: var(--success); white-space: nowrap;
+  background: rgba(123, 159, 118, 0.12); padding: 4px 9px; border-radius: 10px;
+}
+.anniv-badge svg { width: 12px; height: 12px; }
+.anniv-next {
+  display: flex; align-items: center; gap: 10px; margin-top: 12px;
+  background: rgba(255, 255, 255, 0.72); border-radius: 14px; padding: 10px 12px;
+}
+.anniv-next.is-today { background: rgba(255, 255, 255, 0.92); box-shadow: 0 2px 10px rgba(176, 137, 104, 0.16); }
+.anniv-next-ic {
+  width: 30px; height: 30px; border-radius: 50%; background: var(--bg-card); color: #E07878;
+  display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+}
+.anniv-next-ic svg { width: 15px; height: 15px; }
+.anniv-next-main { flex: 1; min-width: 0; }
+.anniv-next-title { font-size: 12.5px; color: var(--text-main); line-height: 1.5; }
+.anniv-next-title b { color: var(--brand); font-weight: 700; }
+.anniv-next-title b:last-child { font-size: 15px; }
+.anniv-bar { height: 5px; border-radius: 4px; background: var(--bg-sand); overflow: hidden; margin: 6px 0 5px; }
+.anniv-bar i { display: block; height: 100%; border-radius: 4px; background: linear-gradient(90deg, #C9A784, var(--brand)); }
+.anniv-next-sub { font-size: 10px; color: var(--text-muted); line-height: 1.5; }
+.anniv-foot {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  flex-wrap: wrap; margin-top: 10px; font-size: 10px; color: var(--text-muted); line-height: 1.5;
+}
+.anniv-code { color: var(--brand-deep); font-weight: 600; letter-spacing: 0.02em; }
+.anniv-card.is-unbound { display: flex; align-items: center; gap: 12px; }
+.anniv-card.is-unbound .anniv-main { flex: 1; min-width: 0; }
+.anniv-unbound { font-size: 16px; font-weight: 600; color: var(--text-main); margin: 4px 0; line-height: 1.5; }
+.anniv-since { font-size: 11px; color: var(--text-sub); line-height: 1.5; }
+
+.recap-card { padding: 16px; margin-top: 14px; }
+.recap-head { align-items: flex-start; margin-bottom: 12px; gap: 10px; }
+.recap-head .hint { margin-top: 3px; line-height: 1.5; }
+.recap-head .tag-pill { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; white-space: nowrap; }
+.recap-head .tag-pill svg { width: 11px; height: 11px; }
+.recap-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.recap-stat {
+  background: var(--bg-soft); border-radius: 13px; padding: 10px 6px;
+  display: flex; flex-direction: column; align-items: center; gap: 3px; text-align: center;
+}
+.recap-stat b { font-size: 18px; font-weight: 700; color: var(--brand); line-height: 1.2; font-variant-numeric: tabular-nums; }
+.recap-stat span { font-size: 9.5px; color: var(--text-sub); line-height: 1.4; }
+.recap-stat.is-zero b { color: var(--text-muted); }
+.recap-sweet {
+  display: flex; align-items: center; gap: 9px; margin-top: 10px; padding: 9px 11px;
+  border-radius: 13px; background: #FFF8F0; cursor: pointer;
+}
+.recap-sweet-ic {
+  width: 28px; height: 28px; border-radius: 50%; background: #fff; color: #E07878;
+  display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+}
+.recap-sweet-ic svg { width: 14px; height: 14px; }
+.recap-sweet .grow { display: flex; flex-direction: column; gap: 2px; }
+.recap-sweet-title { font-size: 12px; font-weight: 600; color: var(--text-main); line-height: 1.5; }
+.recap-sweet-sub { font-size: 10px; color: var(--brand-deep); line-height: 1.4; }
+.recap-sweet .chevron { flex-shrink: 0; }
+.recap-empty { font-size: 12px; color: var(--text-body); line-height: 1.7; background: var(--bg-soft); border-radius: 13px; padding: 12px; }
+.recap-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.recap-acts .btn-sm { flex: 1; min-width: 120px; }
+.recap-foot { margin-top: 10px; line-height: 1.6; }
+
 @media (max-width: 360px) {
   .chat-list { max-height: 46vh; padding: 10px; }
   .chat-bubble { max-width: 86%; padding: 7px 9px 5px; }
@@ -1028,4 +1106,7 @@ svg { display: block; }
   .chat-send-btn { padding: 0 11px; font-size: 12px; }
   .chat-scan-hint { display: none; }
   #aiActions .btn-sm { padding: 0 11px; font-size: 12px; }
+  .anniv-daynum { font-size: 34px; }
+  .anniv-card { padding: 16px 14px 13px; }
+  .recap-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
