@@ -47,8 +47,15 @@
       function startApp() { document.body.appendChild(appScript); }
       var petScript = document.createElement('script');
       petScript.src = 'pet.js';
-      petScript.onload = startApp;
-      petScript.onerror = startApp;
+      petScript.onload = loadGrowth;
+      petScript.onerror = loadGrowth;
+      function loadGrowth() {
+        var growthScript = document.createElement('script');
+        growthScript.src = 'growth.js';
+        growthScript.onload = startApp;
+        growthScript.onerror = startApp;
+        document.body.appendChild(growthScript);
+      }
       document.body.appendChild(petScript);
     }
   </script>
