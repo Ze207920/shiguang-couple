@@ -2,7 +2,8 @@
  * 合规边界：不读取、不监听任何聊天记录；仅在用户主动提交文字后，通过 WorkBuddy 云服务调用
  * 云端大模型分析这段文字，异常时自动回退本地关键词规则；
  * 两人输入同一个「绑定对象码」后，今日状态、共同回忆、养宠与「悄悄话」通过云端实时同步，任一方变更会自动刷新；
- * 「对话」页内置发送前的 AI 语气把关：用户点「让 AI 看看」时才分析输入框里这句话，
+ * 「对话」页内置发送前的 AI 语气把关：只有用户点「让 AI 看看」时才分析输入框里这句话；
+ * 一旦识别为语气偏冲（medium / high），会自动弹出你们的回忆和更温和的说法，并在确认前拦截发送；
  * 可点「用这个说法」换成更温和的一句再发送；AI 不会自动分析、更不会自动发送；
  * 周日回顾里可点「生成周报」让 AI 根据本周统计与回忆标题写一份关系小报（不发送聊天原文）；
  * 回忆页可把回忆生成本地纪念长图或可打印的纪念小册；
@@ -510,7 +511,9 @@
     memView: 'list',
     albumView: null,
     gameOpen: false,
-    growth: null
+    growth: null,
+    remindArm: false,
+    remindTone: false
   };
 
   function saveState() {
@@ -1341,9 +1344,51 @@
     });
   }
 
+  // 语气偏冲、草稿仍是当时分析的那句、且还没有被用户明确确认放行时，返回当时的分析结果
+  // 用于：1) 拦截「发送」并弹出回忆提醒；2) 在输入框上方显示提示与发送按钮高亮
+  function chatToneGuard() {
+    var a = state.lastAnalysis;
+    var draft = (state.chatDraft || '').trim();
+    if (!a || a.source !== 'chat' || a.streaming || !a.level || a.level === 'low') return null;
+    if (!draft || a.ack) return null;
+    var src = (a.sourceText || '').trim();
+    var sugg = (a.suggestion || '').trim();
+    if (draft !== src || draft === sugg) return null;
+    return a;
+  }
+
+  function syncChatGuardDom() {
+    var guarded = !!chatToneGuard();
+    var hint = document.getElementById('chatGuardHint');
+    if (hint) hint.style.display = guarded ? '' : 'none';
+    var btn = document.querySelector('.chat-send-btn');
+    if (btn) btn.classList.toggle('is-guarded', guarded);
+  }
+
+  // 把输入框换成 AI 给的更温和说法（AI 卡片上的「用这个说法」与提醒弹窗里的「用这个温和的说法」共用）
+  function applyGentleSuggestion() {
+    var a = state.lastAnalysis;
+    if (!a || !a.suggestion) return false;
+    state.chatDraft = a.suggestion;
+    saveState();
+    renderAll();
+    var input = document.getElementById('chatInput');
+    if (input) {
+      autoGrowChatInput(input);
+      try { input.focus(); input.setSelectionRange(input.value.length, input.value.length); } catch (_) {}
+    }
+    toast('已换成更温和的说法，确认后再发送');
+    return true;
+  }
+
   function doChatSend() {
     var text = (state.chatDraft || '').trim();
     if (!text) { toast('先写一句想对 TA 说的话'); return; }
+    if (chatToneGuard()) {
+      // AI 已经觉得这句话语气偏冲、用户还没看完回忆提醒：先弹出回忆拦一下，不发出去
+      openMemoryRemind(null, { tone: true });
+      return;
+    }
     if (!chatCanSend()) {
       toast(cloudReady() ? '正在连接云端，稍等一下再发' : '离线模式暂时发不出去；用 WorkBuddy 线上链接打开即可实时同步', 3200);
       return;
@@ -1447,6 +1492,7 @@
 
   // 草稿变动时只切换提示与按钮显隐，不整页重绘以免打断输入
   function syncChatAiStale() {
+    syncChatGuardDom();
     var a = state.lastAnalysis;
     if (!a || a.source !== 'chat') return;
     var draft = (state.chatDraft || '').trim();
@@ -1473,7 +1519,7 @@
     var html = '<div class="main-inner chat-page">' +
       '<div class="page-heading"><h1 class="page-title">悄悄话</h1><p class="page-sub">把想说的话，好好告诉 TA</p></div>' +
       '<div class="notice-card">' + ICONS.lock +
-      '<span>只有加入同一个绑定对象码的你们能看到。消息存在你们的绑定空间里，每 4 秒自动同步；发之前可以点「让 AI 看看」给语气把把关，只在你点的时候才分析这句话。</span></div>';
+      '<span>只有加入同一个绑定对象码的你们能看到。消息存在你们的绑定空间里，每 4 秒自动同步；发之前可以点「让 AI 看看」给语气把把关，只在你点的时候才分析这句话；如果识别出语气偏冲，会自动弹出你们的回忆和更温和的说法，先帮你停一下，确认后才可原样发出。</span></div>';
     if (!bound && !state.live.connected) {
       return html +
         '<div class="card chat-empty-card">' +
@@ -1520,6 +1566,7 @@
     }
     var scanBusy = llmBusy || rephrasing;
     var scanLabel = llmBusy ? 'AI 正在看这句话…' : (rephrasing ? 'AI 正在换说法…' : (a ? '再让 AI 看看' : '让 AI 看看这句话'));
+    var guarded = !!chatToneGuard();
     html += '<div class="card chat-card">' +
       '<div class="row-between chat-head"><span class="rel-name">和 ' + esc(name) + ' 的对话</span>' +
       '<span id="chatLiveBadge">' + liveBadgeHtml() + '</span></div>' +
@@ -1527,9 +1574,11 @@
       '<div class="hint chat-peer-hint" id="chatPeerHint"' + (state.live.partnerJoined ? ' style="display:none"' : '') + '>' +
       '对方还没加入这个绑定对象码，等 TA 输入同一个码就能看到这里的消息啦</div>' +
       aiCard +
+      '<div class="chat-guard-hint" id="chatGuardHint"' + (guarded ? '' : ' style="display:none"') + '>' + ICONS.lock +
+      '<span>AI 觉得这句话语气有点冲，发送前会先弹出回忆帮你停一下；也可以点上面的「用这个说法」换成更温和的一句。</span></div>' +
       '<div class="chat-compose">' +
       '<textarea id="chatInput" class="chat-input" data-action="chat-input" rows="1" maxlength="500" placeholder="想对 TA 说点什么…" aria-label="对 TA 说的话">' + esc(state.chatDraft || '') + '</textarea>' +
-      '<button type="button" class="btn btn-primary chat-send-btn" data-action="chat-send"' + (canSend ? '' : ' disabled') + '>' + ICONS.send + '<span>发送</span></button>' +
+      '<button type="button" class="btn btn-primary chat-send-btn' + (guarded ? ' is-guarded' : '') + '" data-action="chat-send"' + (canSend ? '' : ' disabled') + '>' + ICONS.send + '<span>发送</span></button>' +
       '</div>' +
       '<div class="row-between chat-scan-row">' +
       '<button type="button" class="btn btn-secondary btn-sm chat-scan-btn" data-action="chat-ai"' + (scanBusy ? ' disabled' : '') + '>' + ICONS.spark + '<span>' + scanLabel + '</span></button>' +
@@ -2174,7 +2223,7 @@
       score: score,
       label: level === 'high' ? '情绪偏高' : level === 'medium' ? '有点上头' : '语气平和',
       description: hits.length
-        ? '这句话里有 ' + hits.length + ' 处容易让对方难受的表达。要先看看你们当初的样子吗？'
+        ? '这句话里有 ' + hits.length + ' 处容易让对方难受的表达，先看看回忆再决定要不要发。'
         : '此刻语气还算平和，也可以看看回忆再决定要不要发。',
       suggestion: level === 'low' ? '' : '我有点难过，想先和你慢慢说清楚，可以吗？',
       hits: hits,
@@ -2270,7 +2319,7 @@
     var label = String(obj.label || '').trim().slice(0, 12) ||
       (level === 'high' ? '情绪偏高' : level === 'medium' ? '有点上头' : '语气平和');
     var description = String(obj.description || '').trim().slice(0, 90) ||
-      (level === 'low' ? '此刻语气还算平和，也可以看看回忆再决定要不要发。' : '这句话里有点容易让对方难受的表达，先缓一缓再发。');
+      (level === 'low' ? '此刻语气还算平和，也可以看看回忆再决定要不要发。' : '这句话里有点容易让对方难受的表达，先看看回忆、缓缓再发。');
     var suggestion = level === 'low' ? '' : String(obj.suggestion || '').trim().slice(0, 80);
     if (level !== 'low' && !suggestion) suggestion = '我有点难过，想先和你慢慢说清楚，可以吗？';
     return {
@@ -3060,7 +3109,7 @@
       '<div class="brand"><span class="brand-mark">' + ICONS.heart + '</span><span>拾光</span></div>' +
       '<div class="side-nav">' + navButtons(true) + '</div>' +
       '<div class="side-foot"><strong>拾光 · 绑定对象共享</strong>' +
-      '<span>今日状态、共同回忆与云相册、养宠、默契小游戏和悄悄话实时同步；不监听、不读取聊天，「对话」里只在你点「让 AI 看看」时分析你正在写的那句话</span></div>';
+      '<span>今日状态、共同回忆与云相册、养宠、默契小游戏和悄悄话实时同步；不监听、不读取聊天，「对话」里只在你点「让 AI 看看」时分析你正在写的那句话，语气偏冲时会自动弹出回忆帮你先停一下</span></div>';
     document.getElementById('bottomTabs').innerHTML =
       '<div class="tab-pill">' + navButtons(false) + '</div>';
   }
@@ -4646,13 +4695,13 @@
       '<button type="button" class="menu-item danger" data-action="data-reset"><span>恢复演示数据</span><span class="chevron">' + ICONS.chevron + '</span></button>' +
       '</div>' +
       '<div class="card card-flat stack"><div class="rel-name">怎么和对方同步？</div>' +
-      '<div class="sub-text">两人输入同一个 6 位绑定对象码即完成绑定。之后任一方更新今天的心情、存入或修改回忆、在「对话」里发悄悄话，另一方都会自动刷新；发之前还能点「让 AI 看看」给语气把把关。</div>' +
+      '<div class="sub-text">两人输入同一个 6 位绑定对象码即完成绑定。之后任一方更新今天的心情、存入或修改回忆、在「对话」里发悄悄话，另一方都会自动刷新；发之前还能点「让 AI 看看」给语气把把关，语气偏冲时会自动弹出回忆提醒。</div>' +
       '<div class="sub-text">实时同步需要通过 WorkBuddy 线上链接打开；若在 GitHub Pages 等其他域名打开，云端会拒绝访问，页面会提示离线。</div></div>' +
       '<div class="card card-flat stack"><div class="rel-name">我们的原则</div>' +
       '<div class="sub-text">· 不监听、不读取任何微信聊天记录</div>' +
       '<div class="sub-text">· 只分析你在网页内主动输入的文字</div>' +
       '<div class="sub-text">· 「对话」里只有你主动点「让 AI 看看」时，才会分析输入框里正在写的这句话</div>' +
-      '<div class="sub-text">· AI 给的温和说法不会自动发出，点「用这个说法」并发送后才算数，也可以照原样发</div>' +
+      '<div class="sub-text">· AI 给的温和说法不会自动发出，点「用这个说法」并发送后才算数；语气偏冲时会自动弹出回忆提醒并先拦住发送，要再点两次「还是想原样发送」才会照原样发出</div>' +
       '<div class="sub-text">· 悄悄话只有加入同一绑定对象码的你们两个人能看到</div>' +
       '<div class="sub-text">· 云相册与语音回忆存在你们的绑定空间里，只属于你们两个人；语音只在你主动录音或选择音频时才会保存</div>' +
       '<div class="sub-text">· 默契小游戏只看双方选项是否相同，不分析聊天内容；关系成长课程为固定本地内容，不联网也不调用 AI</div>' +
@@ -4663,7 +4712,7 @@
       '<div class="sub-text">· 绑定对象码请只发给信任的人</div></div>' +
       '<div class="card" style="border:1px solid var(--line);box-shadow:none">' +
       '<div class="rel-name" style="margin-bottom:6px">关于此网页版</div>' +
-      '<div class="hint" style="line-height:1.8">当前为云端实时同步版：两人使用同一绑定对象码后，今日状态、共同回忆（含照片与语音）、云相册、养宠进度、每日默契小游戏与悄悄话自动同步；「今天」页有每日甜蜜任务（每日一问、本周记录 3 天回忆、陪伴任务），完成后积分直接入账；回忆由 AI 评估甜蜜指数与品质（具体度 / 独特性 / 情感浓度），越用心的回忆积分与珍藏值越高，随手记、重复内容只发象征分且不加珍藏值，同一人 24 小时内多记会递减；对方点「我也记得」可升为共同珍藏并补发积分与珍藏值；甜蜜积分可在小店换零食和玩具，珍藏值只涨不花、用来解锁服装与房间摆设；「对话」里发悄悄话前可以让 AI 先看看语气（优先使用云端大模型，异常时自动回退本地关键词规则），可点「用这个说法」换成更温和的一句再发送，也可以照原样发出；周日回顾里可以点「生成周报」，让 AI 只根据本周统计和回忆标题写一份关系小报（不会发送聊天原文、照片与语音，AI 未连接或异常时先按本周记录本地整理）；回忆页可以把回忆做成纪念长图和可打印的纪念小册（都在本机生成）；「关系成长」提供专家主题小课（纯本地内容）；同步轮询采用增量指纹缓存，未变化的回忆不会重复解析，后台时暂停轮询；未接入账号登录与消息推送。</div></div>' +
+      '<div class="hint" style="line-height:1.8">当前为云端实时同步版：两人使用同一绑定对象码后，今日状态、共同回忆（含照片与语音）、云相册、养宠进度、每日默契小游戏与悄悄话自动同步；「今天」页有每日甜蜜任务（每日一问、本周记录 3 天回忆、陪伴任务），完成后积分直接入账；回忆由 AI 评估甜蜜指数与品质（具体度 / 独特性 / 情感浓度），越用心的回忆积分与珍藏值越高，随手记、重复内容只发象征分且不加珍藏值，同一人 24 小时内多记会递减；对方点「我也记得」可升为共同珍藏并补发积分与珍藏值；甜蜜积分可在小店换零食和玩具，珍藏值只涨不花、用来解锁服装与房间摆设；「对话」里发悄悄话前可以让 AI 先看看语气（优先使用云端大模型，异常时自动回退本地关键词规则）；一旦识别出语气偏冲，会自动弹出你们的回忆与更温和的说法，并在确认前拦一下发送，可以点「用这个温和的说法」替换，或再点两次「还是想原样发送」照原样发出；周日回顾里可以点「生成周报」，让 AI 只根据本周统计和回忆标题写一份关系小报（不会发送聊天原文、照片与语音，AI 未连接或异常时先按本周记录本地整理）；回忆页可以把回忆做成纪念长图和可打印的纪念小册（都在本机生成）；「关系成长」提供专家主题小课（纯本地内容）；同步轮询采用增量指纹缓存，未变化的回忆不会重复解析，后台时暂停轮询；未接入账号登录与消息推送。</div></div>' +
       '</div>';
   }
 
@@ -4705,6 +4754,8 @@
     ui.albumView = null;
     ui.gameOpen = false;
     ui.growth = null;
+    ui.remindArm = false;
+    ui.remindTone = false;
     posterCanvas = null;
     posterDataUrl = '';
     if (wasGame && ui.tab === 'today') {
@@ -4712,10 +4763,58 @@
     }
   }
 
-  function openMemoryRemind(memory) {
+  // 回忆提醒：tone=true 时是「AI 识别出语气偏冲」自动弹出的拦截版（先看回忆与更温和的说法，确认后才可原样发出）；
+  // 不带 tone 时沿用旧版（从「看看我们的回忆」主动打开的温和版）
+  function openMemoryRemind(memory, opts) {
+    opts = opts || {};
+    var tone = !!opts.tone;
+    ui.remindArm = false;
+    ui.remindTone = tone;
+    var a = tone ? state.lastAnalysis : null;
     var m = memory || pickMemory();
     var cover = m ? coverOf(m) : '';
-    var lines = (m && m.chatLines) || [];
+    var lines = ((m && m.chatLines) || []).slice(0, 3);
+    if (tone) {
+      var sugg = (a && a.suggestion) ? String(a.suggestion).trim() : '';
+      var lvlLabel = (a && a.label) || (a && a.level === 'high' ? '情绪偏高' : '有点上头');
+      var score = (a && typeof a.score === 'number') ? a.score : 0;
+      var memoryHtml = m
+        ? '<div class="remind-memory">' +
+            '<div class="remind-memory-label">' + ICONS.heart + '<span>想起这段回忆</span></div>' +
+            (cover ? '<img class="modal-photo remind-photo" src="' + esc(cover) + '" alt="共同回忆照片" />' : '') +
+            '<div class="remind-meta">' + (m.date ? '<span>' + esc(m.date) + '</span>' : '') +
+            '<strong>' + esc(m.title || '一段共同回忆') + '</strong></div>' +
+            (lines.length
+              ? '<div class="modal-quote-box">' +
+                lines.map(function (line) { return '<div class="modal-quote">「' + esc(line) + '」</div>'; }).join('') +
+                '</div>'
+              : '') +
+          '</div>'
+        : '<div class="remind-memory is-empty"><div class="remind-empty">你们还没有存下回忆。没关系，先深呼吸一下，也可以换一种不伤人的说法。</div></div>';
+      openModal(
+        '<div class="modal remind-modal" role="dialog" aria-modal="true" aria-labelledby="remindTitle">' +
+        '<span class="tag-pill tag-warn remind-tag">' + ICONS.heart + '先别急着发 · 回忆提醒</span>' +
+        '<h2 class="modal-title" id="remindTitle">先停一下，看看你们的回忆</h2>' +
+        '<div class="remind-alert">' +
+          '<div class="row-between remind-alert-head"><span class="remind-level">AI 觉得这句话：<b>' + esc(lvlLabel) + '</b></span>' +
+          (score ? '<span class="remind-score">' + esc(String(score)) + ' / 100</span>' : '') +
+          '</div>' +
+          (a && a.description ? '<div class="remind-desc">' + esc(a.description) + '</div>' : '') +
+        '</div>' +
+        memoryHtml +
+        (sugg
+          ? '<div class="remind-sugg"><div class="remind-sugg-label">换一种不伤人的说法，意思还在：</div>' +
+            '<div class="remind-sugg-text">「' + esc(sugg) + '」</div></div>'
+          : '') +
+        (sugg ? '<button type="button" class="btn btn-primary" data-action="remind-gentle">用这个温和的说法</button>' : '') +
+        '<button type="button" class="btn ' + (sugg ? 'btn-secondary' : 'btn-primary') + '" style="height:44px" data-action="remind-stay">先不发，缓缓再说</button>' +
+        '<button type="button" class="btn btn-link remind-force" id="remindForceBtn" data-action="remind-force">还是想原样发送</button>' +
+        '<div class="hint remind-force-hint" id="remindForceHint" style="display:none">真的确定吗？再点一次就会原样发出</div>' +
+        '<div class="modal-footnote">由你点「让 AI 看看」触发，不监听任何聊天</div>' +
+        '</div>'
+      );
+      return;
+    }
     openModal(
       '<div class="modal" role="dialog" aria-modal="true" aria-labelledby="remindTitle">' +
       '<span class="tag-pill" style="align-self:flex-start">回忆提醒</span>' +
@@ -4909,7 +5008,15 @@
     state.lastAnalysis = result;
     renderAll();
     showChatAiCard();
-    if (result.level === 'low') toast('语气还算平和，可以发送啦');
+    if (result.level === 'low') { toast('语气还算平和，可以发送啦'); return; }
+    // 语气偏冲（medium / high）：不等用户自己去点，自动弹出回忆与更温和的说法，
+    // 并在用户明确确认前拦住「发送」（草稿还保持为被分析的那句话时才拦）
+    var draft = (state.chatDraft || '').trim();
+    var src = String(result.sourceText || '').trim();
+    if (!result.reminded && result.level && draft && draft === src && !ui.modal) {
+      result.reminded = true;
+      openMemoryRemind(null, { tone: true });
+    }
   }
 
   // 取消/收起当前分析：让在途的识别结果失效，避免异步回来又把卡片弹出来
@@ -5441,21 +5548,36 @@
       }
       case 'rephrase': runRephrase(); break;
       case 'suggest':
-        if (state.lastAnalysis && state.lastAnalysis.suggestion) {
-          state.chatDraft = state.lastAnalysis.suggestion;
-          saveState();
-          renderAll();
-          var gentleInput = document.getElementById('chatInput');
-          if (gentleInput) {
-            autoGrowChatInput(gentleInput);
-            try { gentleInput.focus(); gentleInput.setSelectionRange(gentleInput.value.length, gentleInput.value.length); } catch (_) {}
-          }
-          toast('已换成更温和的说法，确认后再发送');
-        }
+        applyGentleSuggestion();
         break;
       case 'show-memory': openMemoryRemind(); break;
+      case 'remind-gentle':
+        closeModal();
+        applyGentleSuggestion();
+        break;
+      case 'remind-force': {
+        var fa = state.lastAnalysis;
+        if (!ui.remindArm) {
+          // 第一下只是「解锁确认」，把按钮换成明确的二次确认，避免手滑原样发出去
+          ui.remindArm = true;
+          var fbtn = document.getElementById('remindForceBtn');
+          if (fbtn) { fbtn.textContent = '再点一次，确认原样发出'; fbtn.classList.add('is-armed'); }
+          var fhint = document.getElementById('remindForceHint');
+          if (fhint) fhint.style.display = '';
+          break;
+        }
+        if (fa) { fa.ack = true; fa.reminded = true; }
+        closeModal();
+        doChatSend();
+        break;
+      }
       case 'remind-close': closeModal(); toast('慢慢来，好好说话'); break;
-      case 'remind-stay': closeModal(); toast('不用急着回复，先陪自己待一会儿'); break;
+      case 'remind-stay': {
+        var wasTone = !!ui.remindTone;
+        closeModal();
+        toast(wasTone ? '先不发，缓缓再回' : '不用急着回复，先陪自己待一会儿');
+        break;
+      }
       case 'modal-close': closeModal(); break;
       case 'picker-add': {
         var fileInput = document.getElementById('photoInput');
