@@ -1492,3 +1492,65 @@ svg { display: block; }
   .album-cell { border-radius: 11px; }
   .album-big { max-height: 46vh; }
 }
+
+/* ---------- 对话 · 语气偏冲时的自动回忆提醒与发送拦截 ---------- */
+.chat-guard-hint {
+  display: flex; align-items: flex-start; gap: 6px;
+  margin-top: 2px; padding: 9px 11px;
+  background: var(--warn-bg); color: var(--warn-text);
+  border-radius: 12px; font-size: 11.5px; line-height: 1.55;
+}
+.chat-guard-hint svg { width: 13px; height: 13px; flex-shrink: 0; margin-top: 2px; }
+.chat-send-btn.is-guarded { background: var(--warn-text); }
+.chat-send-btn.is-guarded:hover:not(:disabled) { background: #9F5F42; }
+
+.remind-modal > .remind-tag { align-self: flex-start; }
+.remind-modal .remind-tag svg { width: 13px; height: 13px; flex-shrink: 0; }
+.remind-alert {
+  display: flex; flex-direction: column; gap: 6px;
+  background: var(--warn-bg); border-radius: 14px; padding: 11px 12px;
+}
+.remind-alert-head { gap: 8px; align-items: baseline; }
+.remind-level { font-size: 12.5px; color: var(--warn-text); line-height: 1.5; }
+.remind-level b { font-weight: 700; }
+.remind-score { font-size: 11px; color: var(--warn-text); opacity: 0.85; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.remind-desc { font-size: 12px; color: var(--text-body); line-height: 1.65; overflow-wrap: anywhere; }
+.remind-memory {
+  display: flex; flex-direction: column; gap: 9px;
+  border: 1px solid var(--line); border-radius: 16px; padding: 11px; background: var(--bg-soft);
+}
+.remind-memory.is-empty { align-items: center; }
+.remind-memory .remind-photo { height: 126px; border-radius: 12px; }
+.remind-memory-label {
+  display: inline-flex; align-items: center; gap: 5px;
+  font-size: 11.5px; font-weight: 600; color: var(--brand-deep);
+}
+.remind-memory-label svg { width: 13px; height: 13px; flex-shrink: 0; }
+.remind-meta { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; font-size: 12px; color: var(--text-sub); }
+.remind-meta strong { font-size: 13.5px; color: var(--text-main); font-weight: 600; }
+.remind-memory .modal-quote-box { background: #fff; gap: 6px; }
+.remind-memory .modal-quote { font-size: 12.5px; overflow-wrap: anywhere; }
+.remind-empty { font-size: 12.5px; color: var(--text-body); line-height: 1.7; text-align: center; padding: 6px 4px; }
+.remind-sugg {
+  display: flex; flex-direction: column; gap: 4px;
+  border-left: 3px solid var(--brand); background: var(--bg-soft);
+  border-radius: 0 12px 12px 0; padding: 9px 11px;
+}
+.remind-sugg-label { font-size: 11px; color: var(--text-sub); }
+.remind-sugg-text { font-size: 13.5px; line-height: 1.6; color: var(--text-main); overflow-wrap: anywhere; }
+.remind-force { align-self: center; color: var(--text-sub); font-size: 12px; padding: 4px 6px; }
+.remind-force.is-armed { color: var(--warn-text); font-weight: 700; }
+.remind-force-hint { text-align: center; color: var(--warn-text); font-size: 11.5px; margin-top: -8px; }
+.remind-modal .modal-footnote { margin-top: 4px; }
+
+@media (max-width: 360px) {
+  .remind-memory .remind-photo { height: 104px; }
+  .remind-sugg-text { font-size: 13px; }
+}
+
+/* 有弹窗时提示条移到顶部，避免短暂遮住弹窗里的按钮（如「先不发，缓缓再说」） */
+body:has(.modal-mask) .toast {
+  top: 16px; bottom: auto;
+  transform: translateX(-50%) translateY(-10px);
+}
+body:has(.modal-mask) .toast.show { transform: translateX(-50%) translateY(0); }
